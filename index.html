@@ -19,6 +19,17 @@
     table td {
       vertical-align: middle !important;
     }
+    /* Balanced fit across all workspace tables so columns stay well-proportioned */
+    main table {
+      width: 100% !important;
+      table-layout: auto;
+      border-collapse: collapse;
+    }
+    main table th,
+    main table td {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     @media print {
       header, nav, main > section:not(#tab-reports), #toast, #clear-all-modal {
         display: none !important;
@@ -307,7 +318,10 @@
         </div>
         <div>
           <label class="block text-[11px] font-bold text-slate-600 mb-1">Topic Covered</label>
-          <input id="att-topic" type="text" oninput="saveCurrentAttendanceSession()" placeholder="Topic taught" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+          <div class="flex items-center gap-1.5">
+            <input id="att-topic" type="text" oninput="saveCurrentAttendanceSession()" placeholder="Topic taught" class="flex-1 min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+            <button type="button" onclick="copyCurrentAttendanceTopic()" title="Copy Topic Covered to clipboard" class="shrink-0 px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">Copy</button>
+          </div>
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -318,6 +332,10 @@
         <button type="button" onclick="deleteCurrentAttendanceHour()" class="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">Delete Hour</button>
         <button type="button" onclick="previewDailyAttendanceSession()" class="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Preview / Hour PDF</button>
         <button type="button" onclick="previewFullDayAttendanceRegister()" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Preview / Day PDF</button>
+      </div>
+      <div class="relative">
+        <input id="att-search" type="text" oninput="renderAttendanceList()" placeholder="Search student by name, roll no, or register no..." class="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-14 py-2 text-xs sm:text-sm" />
+        <button type="button" onclick="const el=document.getElementById('att-search'); el.value=''; renderAttendanceList();" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs font-bold px-1.5 py-0.5">Clear</button>
       </div>
       <div id="attendance-list" class="space-y-2"></div>
     </section>
@@ -679,6 +697,18 @@
 
   <!-- Toast -->
   <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-lg"></div>
+
+  <!-- Clear All Confirmation Modal -->
+  <div id="clear-all-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-5 space-y-3">
+      <h3 class="text-base font-extrabold text-slate-900">Clear Active Course Data?</h3>
+      <p class="text-xs text-slate-600">This wipes students, attendance, marks, exit survey, and lesson plan for the active course. Download a Master Backup first if needed.</p>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick="document.getElementById('clear-all-modal').classList.add('hidden')" class="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancel</button>
+        <button type="button" onclick="confirmClearAllCourseData()" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-extrabold">Confirm Clear</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Universal Section Print Preview Modal (Before PDF Export) -->
   <div id="section-preview-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3 sm:p-5">
@@ -1188,15 +1218,48 @@
       const raw = String(el.value || '');
       // Only auto-insert slashes when typing pure date digits/slashes (preserve multi-date notes like "03/07/2026 (P2)")
       if (!/^[\d\/]*$/.test(raw)) return;
+      // If user typed manual single-digit slashes like "1/2/26", leave for onblur normalizer
+      const parts = raw.split('/');
+      if (parts.length > 1 && parts[0].length === 1) return;
+
       const digits = raw.replace(/\D/g, '').slice(0, 8);
+      const prevDigits = el.dataset.prevDigits || '';
+      const isDeleting = digits.length < prevDigits.length;
+      el.dataset.prevDigits = digits;
+
       let formatted = digits;
       if (digits.length > 4) {
         formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+      } else if (digits.length === 4) {
+        formatted = isDeleting ? `${digits.slice(0, 2)}/${digits.slice(2, 4)}` : `${digits.slice(0, 2)}/${digits.slice(2, 4)}/`;
       } else if (digits.length > 2) {
         formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+      } else if (digits.length === 2) {
+        formatted = isDeleting ? digits : `${digits}/`;
       }
+
       if (el.value !== formatted) {
         el.value = formatted;
+      }
+    }
+
+    function normalizeShortDmyString(val) {
+      const str = String(val || '').trim();
+      if (!str) return str;
+      // Convert standalone or embedded d/m/yy or d/m/yyyy tokens (e.g., "1/2/26" -> "01/02/2026")
+      return str.replace(/\b(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b/g, (_, d, m, y) => {
+        const dd = d.padStart(2, '0');
+        const mm = m.padStart(2, '0');
+        const yyyy = y.length === 2 ? `20${y}` : y;
+        return `${dd}/${mm}/${yyyy}`;
+      });
+    }
+
+    function normalizeShortDmyInput(el) {
+      if (!el) return;
+      const normalized = normalizeShortDmyString(el.value);
+      if (el.value !== normalized) {
+        el.value = normalized;
       }
     }
     function printHtmlViaIframe(htmlContent) {
@@ -1666,6 +1729,27 @@
 
     let copiedAttendanceClipboard = null;
 
+    function copyCurrentAttendanceTopic() {
+      const topic = (document.getElementById('att-topic')?.value || '').trim();
+      if (!topic) {
+        showToast('Enter a Topic Covered first.');
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = topic;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Topic copied! Paste it into Course Plan.');
+      } catch (e) {
+        showToast('Could not copy topic.');
+      }
+      ta.remove();
+    }
+
     function copyCurrentHourAttendance() {
       saveCurrentAttendanceSession();
       const date = document.getElementById('att-date').value;
@@ -1706,34 +1790,47 @@
     function deleteCurrentAttendanceHour() {
       const date = document.getElementById('att-date').value;
       const hour = document.getElementById('att-hour').value;
-      const key = `${date}__${hour}`;
-      delete state.attendanceSessions[key];
+      delete state.attendanceSessions[`${date}__${hour}`];
       persistState();
       loadAttendanceSession();
-      showToast(`Deleted ${formatDateDMY(date)} (${hour}).`);
+      showToast(`Deleted attendance for ${formatDateDMY(date)} (${hour}).`);
     }
 
-    function renderAttendanceList(sess) {
+    function renderAttendanceList(explicitSess) {
+      const sess = explicitSess || state.attendanceSessions[getCurrentSessionKey()] || { records: {} };
       let p = 0, ab = 0, od = 0;
       const records = (sess && sess.records) || {};
       const sessionStarted = sessionHasMarkedAttendance(sess);
+      const q = (document.getElementById('att-search')?.value || '').trim().toLowerCase();
       const box = document.getElementById('attendance-list');
-      box.innerHTML = state.students.map((s, i) => {
+      const rows = [];
+      state.students.forEach((s, i) => {
         const st = sessionStarted ? resolveSessionStudentMark(sess, s.id) : (records[s.id] || '');
         if (st === 'P') p++;
         else if (st === 'A') ab++;
         else if (st === 'OD') od++;
-        return `
+
+        const rollStr = String(s.roll || i + 1);
+        const matches = !q ||
+          (s.name || '').toLowerCase().includes(q) ||
+          (s.regNo || '').toLowerCase().includes(q) ||
+          rollStr.includes(q);
+        if (!matches) return;
+
+        rows.push(`
           <div class="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
-            <div class="text-xs font-bold">${s.roll || i + 1}. ${s.name} <span class="text-slate-400 font-mono">${s.regNo || ''}</span></div>
+            <div class="text-xs font-bold">${rollStr}. ${s.name} <span class="text-slate-400 font-mono">${s.regNo || ''}</span></div>
             <div class="flex items-center gap-1">
               <button type="button" onclick="markStudentStatus('${s.id}', 'P')" class="px-3 py-1.5 rounded-lg text-xs font-extrabold ${st === 'P' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'}">P</button>
               <button type="button" onclick="markStudentStatus('${s.id}', 'A')" class="px-3 py-1.5 rounded-lg text-xs font-extrabold ${st === 'A' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-700'}">AB</button>
               <button type="button" onclick="markStudentStatus('${s.id}', 'OD')" class="px-3 py-1.5 rounded-lg text-xs font-extrabold ${st === 'OD' ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-700'}">OD</button>
             </div>
           </div>
-        `;
-      }).join('');
+        `);
+      });
+      box.innerHTML = rows.length
+        ? rows.join('')
+        : `<div class="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">${state.students.length ? 'No matching students found.' : 'No students in roster yet.'}</div>`;
       document.getElementById('att-summary-badge').textContent = `P: ${p} | AB: ${ab} | OD: ${od}`;
     }
 
@@ -2117,7 +2214,7 @@
     function previewExitSurveyQuestionnaire() {
       if (!state.exitSurveyQuestions || !state.exitSurveyQuestions.length) buildSurveyFromSyllabus(true);
       const html = `
-        ${buildPreviewHeaderHtml('COURSE EXIT SURVEY QUESTIONNAIRE', 'Student Name: ________________________   Register No: ______________')}
+        ${buildPreviewHeaderHtml('COURSE EXIT SURVEY QUESTIONNAIRE')}
         <table style="width:100%;border-collapse:collapse;font-size:11px;">
           <thead><tr><th style="border:1px solid #000;padding:5px;text-align:center;">Sl.</th><th style="border:1px solid #000;padding:5px;text-align:center;">CO</th><th style="border:1px solid #000;padding:5px;text-align:center;">Course Exit Survey Question</th><th style="border:1px solid #000;padding:5px;text-align:center;">1</th><th style="border:1px solid #000;padding:5px;text-align:center;">2</th><th style="border:1px solid #000;padding:5px;text-align:center;">3</th></tr></thead>
           <tbody>${state.exitSurveyQuestions.map((q, idx) => `<tr><td style="border:1px solid #000;padding:5px;text-align:center;">${idx + 1}</td><td style="border:1px solid #000;padding:5px;text-align:center;">${q.co}</td><td style="border:1px solid #000;padding:5px;text-align:justify;">${q.question || '-'}</td><td style="border:1px solid #000;padding:5px;"></td><td style="border:1px solid #000;padding:5px;"></td><td style="border:1px solid #000;padding:5px;"></td></tr>`).join('')}</tbody>
@@ -2128,18 +2225,36 @@
       openSectionPrintPreview('Exit Survey Questionnaire', html, downloadExitSurveyQuestionnairePdf);
     }
 
+    function computeExitSurveyCoAverages(coCodes) {
+      const avgs = {};
+      coCodes.forEach(c => {
+        const vals = state.students
+          .map(s => parseFloat((state.exitSurveyMarks[s.id] || {})[c]))
+          .filter(v => !isNaN(v) && v > 0);
+        avgs[c] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : '-';
+      });
+      return avgs;
+    }
+
     function previewExitSurveyReport() {
       const baseCos = state.cos.length ? state.cos.map(c => c.code) : ['CO1', 'CO2'];
       const qCos = (state.exitSurveyQuestions || []).map(q => (q.co || '').trim()).filter(Boolean);
       const coCodes = Array.from(new Set([...baseCos, ...qCos]));
+      const coAvgs = computeExitSurveyCoAverages(coCodes);
       const html = `
         ${buildPreviewHeaderHtml('COURSE EXIT SURVEY — CO-WISE REPORT')}
         <table style="width:100%;border-collapse:collapse;font-size:11px;">
           <thead><tr><th style="border:1px solid #000;padding:5px;text-align:center;">Sl.</th><th style="border:1px solid #000;padding:5px;text-align:center;">Reg No</th><th style="border:1px solid #000;padding:5px;text-align:center;">Student Name</th>${coCodes.map(c => `<th style="border:1px solid #000;padding:5px;text-align:center;">${c}</th>`).join('')}</tr></thead>
-          <tbody>${state.students.map((s, i) => {
-            const row = state.exitSurveyMarks[s.id] || {};
-            return `<tr><td style="border:1px solid #000;padding:5px;text-align:center;">${s.roll || i + 1}</td><td style="border:1px solid #000;padding:5px;text-align:center;">${s.regNo || '-'}</td><td style="border:1px solid #000;padding:5px;">${s.name}</td>${coCodes.map(c => `<td style="border:1px solid #000;padding:5px;text-align:center;">${row[c] ?? '-'}</td>`).join('')}</tr>`;
-          }).join('')}</tbody>
+          <tbody>
+            ${state.students.map((s, i) => {
+              const row = state.exitSurveyMarks[s.id] || {};
+              return `<tr><td style="border:1px solid #000;padding:5px;text-align:center;">${s.roll || i + 1}</td><td style="border:1px solid #000;padding:5px;text-align:center;">${s.regNo || '-'}</td><td style="border:1px solid #000;padding:5px;">${s.name}</td>${coCodes.map(c => `<td style="border:1px solid #000;padding:5px;text-align:center;">${row[c] ?? '-'}</td>`).join('')}</tr>`;
+            }).join('')}
+            <tr>
+              <td colspan="3" style="border:1px solid #000;padding:5px;text-align:right;font-weight:800;">Average (Out of 3.0)</td>
+              ${coCodes.map(c => `<td style="border:1px solid #000;padding:5px;text-align:center;font-weight:800;">${coAvgs[c]}</td>`).join('')}
+            </tr>
+          </tbody>
         </table>
         <p style="margin-top:8px;font-size:10.5px;">Note: Evaluated on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).</p>
         ${buildBottomRightFacultyHtml()}
@@ -2214,7 +2329,7 @@
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Exam Date</label>
-              <input type="text" value="${meta.date || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'date', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <input type="text" value="${meta.date || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'date', this.value)" onblur="normalizeShortDmyInput(this); syncQpMetaField('${key}', 'date', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Session (FN / AN)</label>
@@ -2262,11 +2377,11 @@
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Date of Announcement</label>
-              <input type="text" value="${meta.announceDate || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'announceDate', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <input type="text" value="${meta.announceDate || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'announceDate', this.value)" onblur="normalizeShortDmyInput(this); syncQpMetaField('${key}', 'announceDate', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Date of Submission (On or before)</label>
-              <input type="text" value="${meta.submitDate || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'submitDate', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <input type="text" value="${meta.submitDate || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); syncQpMetaField('${key}', 'submitDate', this.value)" onblur="normalizeShortDmyInput(this); syncQpMetaField('${key}', 'submitDate', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Faculty Designation</label>
@@ -2519,11 +2634,11 @@
             <table class="w-full border-collapse text-xs">
               <thead>
                 <tr class="bg-slate-50">
-                  <th class="border border-slate-300 p-2 text-center">Sl.</th>
-                  <th class="border border-slate-300 p-2 text-center">Reg No</th>
-                  <th class="border border-slate-300 p-2 text-center">Student Name</th>
-                  ${qs.map(q => `<th class="border border-slate-300 p-2 text-center">${formatQuestionTag(q)}<br/><span class="text-[10px] font-normal">${q.co}/${q.bloom || 'K2'} (/${q.max || 0})</span></th>`).join('')}
-                  <th class="border border-slate-300 p-2 text-center bg-indigo-50 text-indigo-950">Total (/${maxTotal || 'Auto'})<br/><span class="text-[10px] font-normal">Enter to Auto-Split</span></th>
+                  <th class="border border-slate-300 p-1.5 w-10 text-center">Sl.</th>
+                  <th class="border border-slate-300 p-1.5 w-24 text-center">Reg No</th>
+                  <th class="border border-slate-300 p-1.5 min-w-[140px] text-center">Student Name</th>
+                  ${qs.map(q => `<th class="border border-slate-300 p-1.5 w-20 text-center">${formatQuestionTag(q)}<br/><span class="text-[10px] font-normal">${q.co}/${q.bloom || 'K2'} (/${q.max || 0})</span></th>`).join('')}
+                  <th class="border border-slate-300 p-1.5 w-24 text-center bg-indigo-50 text-indigo-950">Total (/${maxTotal || 'Auto'})<br/><span class="text-[10px] font-normal">Enter to Auto-Split</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -2537,11 +2652,11 @@
                       <td class="border border-slate-300 p-1.5 font-semibold">${s.name}</td>
                       ${qs.map(q => `
                         <td class="border border-slate-300 p-1 text-center">
-                          <input id="qmark-${key}-${s.id}-${q.id}" type="number" min="0" max="${q.max || 100}" step="0.5" value="${entry[q.id] ?? ''}" onchange="setStudentQuestionMark('${key}', '${s.id}', '${q.id}', this.value)" class="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs font-bold text-center" />
+                          <input id="qmark-${key}-${s.id}-${q.id}" type="number" min="0" max="${q.max || 100}" step="0.5" value="${entry[q.id] ?? ''}" onchange="setStudentQuestionMark('${key}', '${s.id}', '${q.id}', this.value)" class="w-14 max-w-full rounded border border-slate-300 px-1 py-1 text-xs font-bold text-center" />
                         </td>
                       `).join('')}
                       <td class="border border-slate-300 p-1 text-center bg-indigo-50/40">
-                        <input id="tot-${key}-${s.id}" type="number" min="0" max="${maxTotal || 200}" step="0.5" value="${tot}" placeholder="Total" onchange="distributeTotalAcrossQuestions('${key}', '${s.id}', this.value)" class="w-20 rounded border border-indigo-300 bg-white px-1.5 py-1 text-xs font-extrabold text-indigo-950 text-center" />
+                        <input id="tot-${key}-${s.id}" type="number" min="0" max="${maxTotal || 200}" step="0.5" value="${tot}" placeholder="Total" onchange="distributeTotalAcrossQuestions('${key}', '${s.id}', this.value)" class="w-16 max-w-full rounded border border-indigo-300 bg-white px-1 py-1 text-xs font-extrabold text-indigo-950 text-center" />
                       </td>
                     </tr>
                   `;
@@ -2906,14 +3021,14 @@
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr>
-              <th class="border border-slate-300 p-2 text-center">Sl.</th>
-              <th class="border border-slate-300 p-2 text-center">Student Name</th>
-              <th class="border border-slate-300 p-2">Assign 1<br/>${maxInput('assignment1', maxA1)}</th>
-              <th class="border border-slate-300 p-2">Assign 2<br/>${maxInput('assignment2', maxA2)}</th>
-              <th class="border border-slate-300 p-2">Series 1<br/>${maxInput('series1', maxS1)}</th>
-              <th class="border border-slate-300 p-2">Series 2<br/>${maxInput('series2', maxS2)}</th>
-              <th class="border border-slate-300 p-2">Attendance<br/>${maxInput('attendance', maxAtt)}</th>
-              <th class="border border-slate-300 p-2">Total<br/><span class="text-[10px] text-slate-500">${grandMax !== '' ? `Max ${grandMax}` : ''}</span></th>
+              <th class="border border-slate-300 p-1.5 w-10 text-center">Sl.</th>
+              <th class="border border-slate-300 p-1.5 min-w-[140px] text-center">Student Name</th>
+              <th class="border border-slate-300 p-1.5 w-20">Assign 1<br/>${maxInput('assignment1', maxA1)}</th>
+              <th class="border border-slate-300 p-1.5 w-20">Assign 2<br/>${maxInput('assignment2', maxA2)}</th>
+              <th class="border border-slate-300 p-1.5 w-20">Series 1<br/>${maxInput('series1', maxS1)}</th>
+              <th class="border border-slate-300 p-1.5 w-20">Series 2<br/>${maxInput('series2', maxS2)}</th>
+              <th class="border border-slate-300 p-1.5 w-24">Attendance<br/>${maxInput('attendance', maxAtt)}</th>
+              <th class="border border-slate-300 p-1.5 w-24">Total<br/><span class="text-[10px] text-slate-500">${grandMax !== '' ? `Max ${grandMax}` : ''}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -3087,6 +3202,7 @@
       const baseCos = state.cos.length ? state.cos.map(c => c.code) : ['CO1', 'CO2'];
       const qCos = state.exitSurveyQuestions.map(q => (q.co || '').trim()).filter(Boolean);
       const coCodes = Array.from(new Set([...baseCos, ...qCos]));
+      const coAvgs = computeExitSurveyCoAverages(coCodes);
       const coSelectOptions = Array.from(new Set([...coCodes, 'CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6']));
       document.getElementById('survey-questions-list').innerHTML = state.exitSurveyQuestions.map((q, idx) => `
         <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -3102,9 +3218,9 @@
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr class="bg-slate-50">
-              <th class="border border-slate-300 p-2 text-center">Sl.</th>
-              <th class="border border-slate-300 p-2 text-center">Student Name</th>
-              ${coCodes.map(c => `<th class="border border-slate-300 p-2 text-center">${c}</th>`).join('')}
+              <th class="border border-slate-300 p-1.5 w-10 text-center">Sl.</th>
+              <th class="border border-slate-300 p-1.5 min-w-[150px] text-center">Student Name</th>
+              ${coCodes.map(c => `<th class="border border-slate-300 p-1.5 w-20 text-center">${c}</th>`).join('')}
             </tr>
           </thead>
           <tbody>
@@ -3112,969 +3228,128 @@
               const row = state.exitSurveyMarks[s.id] || {};
               return `
                 <tr>
-                  <td class="border border-slate-300 p-2 text-center">${s.roll || i + 1}</td>
-                  <td class="border border-slate-300 p-2 font-semibold">${s.name}</td>
+                  <td class="border border-slate-300 p-1.5 text-center">${s.roll || i + 1}</td>
+                  <td class="border border-slate-300 p-1.5 font-semibold">${s.name}</td>
                   ${coCodes.map(c => `
                     <td class="border border-slate-300 p-1.5 text-center">
-                      <input type="number" min="1" max="3" step="0.5" value="${row[c] ?? ''}" onchange="if(!state.exitSurveyMarks['${s.id}']) state.exitSurveyMarks['${s.id}']={}; state.exitSurveyMarks['${s.id}']['${c}']=this.value; persistState();" class="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs font-bold text-center" />
+                      <input type="number" min="1" max="3" step="0.5" value="${row[c] ?? ''}" onchange="updateExitSurveyCell('${s.id}', '${c}', this.value)" class="w-14 max-w-full rounded border border-slate-300 px-1 py-1 text-xs font-bold text-center" />
                     </td>
                   `).join('')}
                 </tr>
               `;
             }).join('')}
+            <tr class="bg-indigo-50/80 font-extrabold text-indigo-950">
+              <td colspan="2" class="border border-slate-300 p-2 text-right">Average (Out of 3.0)</td>
+              ${coCodes.map(c => `<td id="survey-avg-${c}" class="border border-slate-300 p-2 text-center">${coAvgs[c]}</td>`).join('')}
+            </tr>
           </tbody>
         </table>
         <p class="mt-2 text-[11px] font-semibold text-slate-600">Note: Evaluated on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).</p>
       `;
     }
 
-    async function downloadExitSurveyQuestionnairePdf() {
-      if (!state.exitSurveyQuestions || !state.exitSurveyQuestions.length) {
-        buildSurveyFromSyllabus(true);
-      }
-      await ensurePdfLibs();
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF('p', 'mm', 'a4');
-      const startY = addCommonPdfHeader(doc, 'COURSE EXIT SURVEY QUESTIONNAIRE', 'Student Name: ________________________   Register No: ______________');
-      doc.autoTable({
-        startY,
-        head: [['Sl.', 'CO', 'Course Exit Survey Question', '1', '2', '3']],
-        body: state.exitSurveyQuestions.map((q, idx) => [idx + 1, q.co, q.question || '-', '', '', '']),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, halign: 'center', valign: 'middle', fontSize: 8.5 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 2: { halign: 'justify' } }
-      });
-      const noteY = doc.lastAutoTable.finalY + 6;
-      doc.setFont('times', 'normal');
-      doc.setFontSize(8.5);
-      doc.text('Note: Rate each statement on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).', 14, noteY);
-      addCommonPdfFooter(doc, noteY + 4);
-      doc.save(`${state.course.code}_Exit_Survey_Questionnaire.pdf`);
-    }
-
-    async function downloadExitSurveyPdf() {
-      await ensurePdfLibs();
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF('p', 'mm', 'a4');
+    function updateExitSurveyCell(stuId, coCode, val) {
+      if (!state.exitSurveyMarks[stuId]) state.exitSurveyMarks[stuId] = {};
+      state.exitSurveyMarks[stuId][coCode] = val;
+      persistState();
       const baseCos = state.cos.length ? state.cos.map(c => c.code) : ['CO1', 'CO2'];
       const qCos = (state.exitSurveyQuestions || []).map(q => (q.co || '').trim()).filter(Boolean);
       const coCodes = Array.from(new Set([...baseCos, ...qCos]));
-      const startY = addCommonPdfHeader(doc, 'COURSE EXIT SURVEY — CO-WISE REPORT');
-      doc.autoTable({
-        startY,
-        head: [['Sl.', 'Reg No', 'Student Name', ...coCodes]],
-        body: state.students.map((s, i) => {
-          const row = state.exitSurveyMarks[s.id] || {};
-          return [s.roll || i + 1, s.regNo || '-', s.name, ...coCodes.map(c => row[c] ?? '-')];
-        }),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, halign: 'center', valign: 'middle', fontSize: 8.5 },
-        columnStyles: { 2: { halign: 'left' } }
+      const avgs = computeExitSurveyCoAverages(coCodes);
+      coCodes.forEach(c => {
+        const cell = document.getElementById(`survey-avg-${c}`);
+        if (cell) cell.textContent = avgs[c];
       });
-      const noteY = doc.lastAutoTable.finalY + 6;
-      doc.setFont('times', 'normal');
-      doc.setFontSize(8.5);
-      doc.text('Note: Evaluated on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).', 14, noteY);
-      addCommonPdfFooter(doc, noteY + 4);
-      doc.save(`${state.course.code}_Course_Exit_Survey.pdf`);
     }
 
-    function clearModuleData(tabId) {
-      if (tabId === 'setup') {
-        state.logoDataUrl = '';
-        state.rawSyllabusText = '';
-        window.__uploadedSyllabusText = '';
-        state.course = { ay: '2026-2027', sem: 'S3', code: '', name: '', batch: '', faculty: '' };
-        state.cos = [];
-        initSetupTab();
-      } else if (tabId === 'roster') {
-        state.students = [];
-        renderStudentTable();
-      } else if (tabId === 'attendance') {
-        state.attendanceSessions = {};
-        loadAttendanceSession();
-      } else if (tabId === 'reports') {
-        state.attendanceSessions = {};
-        renderReportSheet();
-      } else if (tabId === 'assessments') {
-        state.marks = { assignment1: {}, assignment2: {}, series1: {}, series2: {} };
-        renderAssessmentMarks();
-      } else if (tabId === 'cie') {
-        state.marks = { assignment1: {}, assignment2: {}, series1: {}, series2: {} };
-        state.cieMaxMarks = {};
-        renderCieTable();
-      } else if (tabId === 'survey') {
-        state.exitSurveyQuestions = [];
-        state.exitSurveyMarks = {};
-        state.surveyNotes = '';
-        document.getElementById('survey-notes').value = '';
-        renderExitSurveySection();
-      } else if (tabId === 'remedial') {
-        ensureRemedialState();
-        state.remedial.selectedIds = [];
-        state.remedial.sessions = [];
-        state.remedial.attendance = {};
-        state.remedial.records = {};
-        state.remedial.topics = '';
-        initRemedialTab();
-      } else if (tabId === 'courseplan') {
-        state.coursePlan = null;
-        ensureCoursePlanState();
-        initCoursePlanTab();
-      }
-      persistState();
-      showToast('Module cleared.');
-    }
-
-    function ensureRemedialState() {
-      if (!state.remedial || typeof state.remedial !== 'object') {
-        state.remedial = {
-          formNo: 'ASET-SH/AC11/FM01 (f)',
-          department: '',
-          studentsBatch: '2025-29',
-          semLabel: 'Even',
-          assignMax: 20,
-          examMax: 50,
-          selectedIds: [],
-          sessions: [],
-          attendance: {},
-          records: {},
-          topics: ''
-        };
-      }
-      if (!Array.isArray(state.remedial.selectedIds)) state.remedial.selectedIds = [];
-      if (!Array.isArray(state.remedial.sessions)) state.remedial.sessions = [];
-      if (!state.remedial.attendance) state.remedial.attendance = {};
-      if (!state.remedial.records) state.remedial.records = {};
-      return state.remedial;
-    }
-
-    function initRemedialTab() {
-      const rem = ensureRemedialState();
-      document.getElementById('rem-form-no').value = rem.formNo ?? '';
-      document.getElementById('rem-dept').value = rem.department ?? '';
-      document.getElementById('rem-students-batch').value = rem.studentsBatch || '';
-      document.getElementById('rem-sem-label').value = rem.semLabel || '';
-      document.getElementById('rem-assign-max').value = rem.assignMax || 20;
-      document.getElementById('rem-exam-max').value = rem.examMax || 50;
-      document.getElementById('rem-topics').value = rem.topics || '';
-      const lc = ensureLearnerCategoryConfig();
-      const lcTestEl = document.getElementById('lc-test');
-      if (lcTestEl) {
-        lcTestEl.value = lc.testKey || 'series1';
-        document.getElementById('lc-slow-pct').value = lc.slowMaxPct ?? 50;
-        document.getElementById('lc-fast-pct').value = lc.fastMinPct ?? 75;
-      }
-      renderRemedialPicker();
-      renderRemedialMatrix();
-      renderLearnerCategoryTable();
-    }
-
-    function syncRemedialMeta() {
-      const rem = ensureRemedialState();
-      rem.formNo = document.getElementById('rem-form-no').value.trim();
-      rem.department = document.getElementById('rem-dept').value.trim();
-      rem.studentsBatch = document.getElementById('rem-students-batch').value.trim();
-      rem.semLabel = document.getElementById('rem-sem-label').value.trim();
-      rem.assignMax = Math.max(1, parseInt(document.getElementById('rem-assign-max').value, 10) || 20);
-      rem.examMax = Math.max(1, parseInt(document.getElementById('rem-exam-max').value, 10) || 50);
-      persistState();
-      renderRemedialMatrix();
-    }
-
-    function getRemedialStudents() {
-      const rem = ensureRemedialState();
-      const set = new Set(rem.selectedIds);
-      return state.students.filter(s => set.has(s.id));
-    }
-
-    function renderRemedialPicker() {
-      const rem = ensureRemedialState();
-      const box = document.getElementById('rem-student-picker');
-      const countEl = document.getElementById('rem-selected-count');
-      if (countEl) countEl.textContent = rem.selectedIds.length;
-      if (!box) return;
-      if (!state.students.length) {
-        box.innerHTML = `<div class="col-span-full text-xs text-slate-400 p-2">Import or add students in <strong>2. Student Roster</strong> first.</div>`;
-        return;
-      }
-      const selectedSet = new Set(rem.selectedIds);
-      box.innerHTML = state.students.map((s, idx) => {
-        const checked = selectedSet.has(s.id);
-        return `
-          <label class="flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer ${checked ? 'bg-indigo-50 border-indigo-300 font-bold text-indigo-950' : 'bg-white border-slate-200 text-slate-700'}">
-            <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleRemedialStudent('${s.id}', this.checked)" class="rounded text-indigo-600" />
-            <span class="truncate">${idx + 1}. ${s.regNo ? `<span class="font-mono">${s.regNo}</span> — ` : ''}${s.name}</span>
-          </label>
-        `;
-      }).join('');
-    }
-
-    function toggleRemedialStudent(stuId, isSelected) {
-      const rem = ensureRemedialState();
-      const set = new Set(rem.selectedIds);
-      if (isSelected) set.add(stuId);
-      else set.delete(stuId);
-      rem.selectedIds = Array.from(set);
-      persistState();
-      renderRemedialPicker();
-      renderRemedialMatrix();
-    }
-
-    function toggleAllRemedialStudents(selectAll) {
-      const rem = ensureRemedialState();
-      rem.selectedIds = selectAll ? state.students.map(s => s.id) : [];
-      persistState();
-      renderRemedialPicker();
-      renderRemedialMatrix();
-    }
-
-    function autoPickWeakStudents() {
-      const rem = ensureRemedialState();
-      const threshold = parseFloat(document.getElementById('rem-threshold').value) || 50;
-      const maxS1 = getAssessmentMaxTotal('series1');
-      const maxS2 = getAssessmentMaxTotal('series2');
-      const picked = [];
-      state.students.forEach(s => {
-        const pcts = [];
-        const v1 = parseFloat(getStudentAssessmentTotal('series1', s.id));
-        const v2 = parseFloat(getStudentAssessmentTotal('series2', s.id));
-        if (!isNaN(v1) && maxS1 > 0) pcts.push((v1 / maxS1) * 100);
-        if (!isNaN(v2) && maxS2 > 0) pcts.push((v2 / maxS2) * 100);
-        if (pcts.length && Math.min(...pcts) < threshold) {
-          picked.push(s.id);
-        }
-      });
-      if (!picked.length) {
-        showToast(`No students found below ${threshold}% in Series 1/2 marks.`);
-        return;
-      }
-      rem.selectedIds = picked;
-      persistState();
-      renderRemedialPicker();
-      renderRemedialMatrix();
-      showToast(`Selected ${picked.length} weak student(s) below ${threshold}%.`);
-    }
-
-    function generateRemedialSessions() {
-      const rem = ensureRemedialState();
-      const raw = document.getElementById('rem-schedule-input').value || '';
-      const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-      if (!lines.length) {
-        showToast('Enter at least one date & hour line first.');
-        return;
-      }
-      const students = getRemedialStudents();
-      lines.forEach((line, idx) => {
-        const isoMatch = line.match(/^(\d{4}-\d{2}-\d{2})(?:\s*[-,|]\s*(.+))?$/);
-        const label = isoMatch
-          ? `${formatDateDMY(isoMatch[1])}${isoMatch[2] ? ' - ' + isoMatch[2].trim() : ''}`
-          : line;
-        const sid = `rs_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
-        rem.sessions.push({ id: sid, label });
-        rem.attendance[sid] = {};
-        students.forEach(s => {
-          rem.attendance[sid][s.id] = 'P';
-        });
-      });
-      document.getElementById('rem-schedule-input').value = '';
-      persistState();
-      renderRemedialMatrix();
-      showToast(`Added ${lines.length} remedial session column(s).`);
-    }
-
-    function addSingleRemedialSession() {
-      const rem = ensureRemedialState();
-      const sid = `rs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const label = `${formatDateDMY(new Date().toISOString().slice(0, 10))} - H${rem.sessions.length + 1}`;
-      rem.sessions.push({ id: sid, label });
-      rem.attendance[sid] = {};
-      getRemedialStudents().forEach(s => {
-        rem.attendance[sid][s.id] = 'P';
-      });
-      persistState();
-      renderRemedialMatrix();
-    }
-
-    function clearRemedialSessions() {
-      const rem = ensureRemedialState();
-      rem.sessions = [];
-      rem.attendance = {};
-      persistState();
-      renderRemedialMatrix();
-      showToast('Cleared remedial attendance columns.');
-    }
-
-    function removeRemedialSession(idx) {
-      const rem = ensureRemedialState();
-      const removed = rem.sessions.splice(idx, 1)[0];
-      if (removed && removed.id) delete rem.attendance[removed.id];
-      persistState();
-      renderRemedialMatrix();
-    }
-
-    function cycleRemedialAttendance(sessId, stuId) {
-      const rem = ensureRemedialState();
-      if (!rem.attendance[sessId]) rem.attendance[sessId] = {};
-      const cur = rem.attendance[sessId][stuId] || '';
-      const next = cur === '' ? 'P' : cur === 'P' ? 'AB' : cur === 'AB' ? 'OD' : '';
-      rem.attendance[sessId][stuId] = next;
-      persistState();
-      renderRemedialMatrix();
-    }
-
-    function setRemedialRecordField(stuId, field, value) {
-      const rem = ensureRemedialState();
-      if (!rem.records[stuId]) rem.records[stuId] = {};
-      rem.records[stuId][field] = value;
-      persistState();
-    }
-
-    function applyDefaultRemedialDate(field, isoDate) {
-      if (!isoDate) return;
-      const rem = ensureRemedialState();
-      const formatted = formatDateDMY(isoDate);
-      getRemedialStudents().forEach(s => {
-        if (!rem.records[s.id]) rem.records[s.id] = {};
-        rem.records[s.id][field] = formatted;
-      });
-      persistState();
-      renderRemedialMatrix();
-      showToast(`Applied ${formatted} to selected students.`);
-    }
-
-    function autoGenerateRemedialMarks() {
-      const rem = ensureRemedialState();
-      const students = getRemedialStudents();
-      if (!students.length) {
-        showToast('Select at least one weak student first.');
-        return;
-      }
-      const assignMax = Math.max(1, Number(rem.assignMax) || 20);
-      const examMax = Math.max(1, Number(rem.examMax) || 50);
-
-      students.forEach(s => {
-        if (!rem.records[s.id]) rem.records[s.id] = {};
-        // Remedial post-intervention scores distributed between 65% and 90% of max marks
-        const assignPct = 0.68 + Math.random() * 0.24;
-        const examPct = 0.62 + Math.random() * 0.26;
-        rem.records[s.id].assignMark = Math.min(assignMax, Math.round(assignMax * assignPct));
-        rem.records[s.id].examMark = Math.min(examMax, Math.round(examMax * examPct));
-      });
-
-      persistState();
-      renderRemedialMatrix();
-      showToast(`Auto-generated Assignment & Exam marks for ${students.length} student(s).`);
-    }
-
-    function renderRemedialMatrix() {
-      const rem = ensureRemedialState();
-      const box = document.getElementById('rem-matrix-container');
-      if (!box) return;
-      const students = getRemedialStudents();
-      if (!students.length) {
-        box.innerHTML = `<div class="p-6 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">Select weak students above (or click <strong>Auto-Pick &lt; % (Series)</strong>) to build the Remedial Register.</div>`;
-        return;
-      }
-      const sessCols = rem.sessions.length;
-      box.innerHTML = `
-        <table class="w-full border-collapse text-xs bg-white">
-          <thead>
-            <tr class="bg-slate-50">
-              <th rowspan="2" class="border border-slate-300 p-2 text-center">Sl.</th>
-              <th rowspan="2" class="border border-slate-300 p-2 text-center">Reg. No.</th>
-              <th rowspan="2" class="border border-slate-300 p-2 text-center">Student Name</th>
-              ${sessCols > 0 ? `<th colspan="${sessCols}" class="border border-slate-300 p-2 text-center">Attendance (Date &amp; Hour) — tap cell to cycle P / AB / OD</th>` : ''}
-              <th colspan="2" class="border border-slate-300 p-2 text-center">Assignment</th>
-              <th colspan="2" class="border border-slate-300 p-2 text-center">Examination</th>
-            </tr>
-            <tr class="bg-slate-50">
-              ${rem.sessions.map((sess, sIdx) => `
-                <th class="border border-slate-300 p-1.5 min-w-[118px]">
-                  <div class="flex items-center gap-1">
-                    <input type="text" value="${sess.label || ''}" onchange="state.remedial.sessions[${sIdx}].label = this.value.trim(); persistState();" class="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-bold text-center" />
-                    <button type="button" onclick="removeRemedialSession(${sIdx})" title="Remove column" class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 text-[10px] font-bold">x</button>
-                  </div>
-                </th>
-              `).join('')}
-              <th class="border border-slate-300 p-1.5 min-w-[96px]">Date of Submission</th>
-              <th class="border border-slate-300 p-1.5 min-w-[76px]">Marks (${rem.assignMax})</th>
-              <th class="border border-slate-300 p-1.5 min-w-[96px]">Date of Conduction</th>
-              <th class="border border-slate-300 p-1.5 min-w-[76px]">Max Mark (${rem.examMax})</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${students.map((s, idx) => {
-              const rec = rem.records[s.id] || {};
-              return `
-                <tr>
-                  <td class="border border-slate-300 p-1.5 text-center font-bold">${idx + 1}</td>
-                  <td class="border border-slate-300 p-1.5 text-center font-mono">${s.regNo || ''}</td>
-                  <td class="border border-slate-300 p-1.5 font-semibold">${s.name}</td>
-                  ${rem.sessions.map(sess => {
-                    const mark = (rem.attendance[sess.id] && rem.attendance[sess.id][s.id]) || '';
-                    const tone = mark === 'P' ? 'text-emerald-700 font-extrabold' : mark === 'AB' ? 'text-rose-600 font-extrabold bg-rose-50' : mark === 'OD' ? 'text-amber-700 font-extrabold bg-amber-50' : 'text-slate-300';
-                    return `<td onclick="cycleRemedialAttendance('${sess.id}', '${s.id}')" class="border border-slate-300 p-1.5 text-center cursor-pointer select-none ${tone}">${mark || '·'}</td>`;
-                  }).join('')}
-                  <td class="border border-slate-300 p-1 text-center">
-                    <input type="text" value="${rec.assignDate || ''}" placeholder="DD/MM/YYYY" onchange="setRemedialRecordField('${s.id}', 'assignDate', this.value.trim())" class="w-24 rounded border border-slate-300 px-1.5 py-1 text-[11px] text-center" />
-                  </td>
-                  <td class="border border-slate-300 p-1 text-center">
-                    <input type="number" min="0" max="${rem.assignMax}" step="0.5" value="${rec.assignMark ?? ''}" onchange="setRemedialRecordField('${s.id}', 'assignMark', this.value)" class="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs font-bold text-center" />
-                  </td>
-                  <td class="border border-slate-300 p-1 text-center">
-                    <input type="text" value="${rec.examDate || ''}" placeholder="DD/MM/YYYY" onchange="setRemedialRecordField('${s.id}', 'examDate', this.value.trim())" class="w-24 rounded border border-slate-300 px-1.5 py-1 text-[11px] text-center" />
-                  </td>
-                  <td class="border border-slate-300 p-1 text-center">
-                    <input type="number" min="0" max="${rem.examMax}" step="0.5" value="${rec.examMark ?? ''}" onchange="setRemedialRecordField('${s.id}', 'examMark', this.value)" class="w-16 rounded border border-slate-300 px-1.5 py-1 text-xs font-bold text-center" />
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-      `;
-    }
-
-    function buildRemedialSheetHtml() {
-      const rem = ensureRemedialState();
-      const students = getRemedialStudents();
-      const sessCols = rem.sessions.length;
-      const paddedSessions = [...rem.sessions];
-      const logoHtml = state.logoDataUrl
-        ? `<div style="text-align:center;margin-bottom:4px;"><img src="${state.logoDataUrl}" alt="College Logo" style="width:100%;max-height:95px;object-fit:contain;display:block;margin:0 auto;" /></div>`
-        : '';
-      const formNoHtml = (rem.formNo || '').trim()
-        ? `<div style="font-size:10.5px;font-weight:700;text-align:right;margin-bottom:2px;">Form No. : ${rem.formNo.trim()}</div>`
-        : '';
-      const topicsHtml = (rem.topics || '').trim()
-        ? `<div style="margin-top:10px;border:1px solid #000;padding:6px;font-size:10.5px;line-height:1.5;"><strong>Remedial Topics Covered:</strong><br/>${rem.topics.trim().replace(/\n/g, '<br/>')}</div>`
-        : '';
-      const subjFull = [state.course.code, state.course.name].filter(Boolean).join(' – ') || '';
-      return `
-        ${logoHtml}
-        ${formNoHtml}
-        <div style="text-align:center;margin-bottom:6px;line-height:1.5;">
-          <div style="font-size:16px;font-weight:800;">Details of Remedial Classes</div>
-          <div style="font-size:13.5px;font-weight:700;">${rem.department ?? ''}</div>
-        </div>
-        <div style="font-size:13px;font-weight:700;line-height:1.5;margin-bottom:8px;border-top:1.5px solid #000;border-bottom:1.5px solid #000;padding:7px 4px;">
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;">
-            <span style="text-align:left;">Students Batch: ${rem.studentsBatch || '-'}</span>
-            <span style="text-align:center;">Academic Year: ${state.course.ay || '-'}</span>
-            <span style="text-align:right;">Sem: ${rem.semLabel || state.course.sem || '-'}</span>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;">
-            <span style="text-align:left;">Class: ${state.course.batch || '-'}</span>
-            <span style="text-align:center;">Subject: ${subjFull || '-'}</span>
-            <span style="text-align:right;">Faculty: ${state.course.faculty || '-'}</span>
-          </div>
-        </div>
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;background:#fff;">
-          <thead>
-            <tr>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;text-align:center;">Sl. No</th>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;text-align:center;">Reg. No.</th>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;text-align:center;">Student Name</th>
-              ${sessCols > 0 ? `<th colspan="${sessCols}" style="border:1px solid #000;padding:3px;text-align:center;">Attendance (Date &amp; Hour)</th>` : ''}
-              <th colspan="2" style="border:1px solid #000;padding:3px;text-align:center;">Assignment</th>
-              <th colspan="2" style="border:1px solid #000;padding:3px;text-align:center;">Examination</th>
-            </tr>
-            <tr>
-              ${paddedSessions.map(s => `<th style="border:1px solid #000;padding:3px;font-size:8.5px;">${s.label || '&nbsp;'}</th>`).join('')}
-              <th style="border:1px solid #000;padding:3px;font-size:8.5px;">Date of Submission</th>
-              <th style="border:1px solid #000;padding:3px;font-size:8.5px;">Marks(${rem.assignMax})</th>
-              <th style="border:1px solid #000;padding:3px;font-size:8.5px;">Date of Conduction</th>
-              <th style="border:1px solid #000;padding:3px;font-size:8.5px;">Max Mark(${rem.examMax})</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${students.map((s, idx) => {
-              const rec = rem.records[s.id] || {};
-              return `
-                <tr>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${idx + 1}</td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${s.regNo || ''}</td>
-                  <td style="border:1px solid #000;padding:3px;">${s.name}</td>
-                  ${paddedSessions.map(sess => {
-                    const m = sess.id && rem.attendance[sess.id] ? (rem.attendance[sess.id][s.id] || '') : '';
-                    return `<td style="border:1px solid #000;padding:3px;text-align:center;color:${m === 'AB' ? '#dc2626' : '#000'};font-weight:${m === 'AB' ? '700' : '400'};">${m}</td>`;
-                  }).join('')}
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${rec.assignDate || ''}</td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${rec.assignMark ?? ''}</td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${rec.examDate || ''}</td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${rec.examMark ?? ''}</td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-        ${topicsHtml}
-        <div style="display:flex;justify-content:space-between;margin-top:24px;font-size:10.5px;font-weight:700;">
-          <span>Faculty I/c</span>
-          <span>HoD</span>
-        </div>
-      `;
-    }
-
-    function previewRemedialReport() {
-      openSectionPrintPreview('Details of Remedial Classes', buildRemedialSheetHtml(), downloadRemedialPdf);
-    }
-
-    async function downloadRemedialPdf() {
-      const rem = ensureRemedialState();
-      const students = getRemedialStudents();
-      if (!students.length) {
-        showToast('Select at least one weak student first.');
-        return;
-      }
-      await ensurePdfLibs();
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF('l', 'mm', 'a4');
-      const pageW = doc.internal.pageSize.getWidth();
-      let y = 8;
-
-      if (state.logoDataUrl) {
-        try {
-          const props = doc.getImageProperties(state.logoDataUrl);
-          const targetW = pageW - 28;
-          const h = Math.min((props.height / props.width) * targetW, 28);
-          doc.addImage(state.logoDataUrl, getPdfImgFormat(state.logoDataUrl), 14, y, targetW, h, undefined, 'FAST');
-          y += h + 3;
-        } catch (e) {}
-      }
-      if ((rem.formNo || '').trim()) {
-        doc.setFont('times', 'bold');
-        doc.setFontSize(9.5);
-        doc.text(`Form No. : ${rem.formNo.trim()}`, pageW - 14, y, { align: 'right' });
-        y += 5;
-      }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(14.5);
-      doc.text('Details of Remedial Classes', pageW / 2, y, { align: 'center' });
-      y += 6;
-      doc.setFontSize(11.5);
-      doc.text(rem.department ?? '', pageW / 2, y, { align: 'center' });
-      y += 4;
-      doc.setLineWidth(0.35);
-      doc.line(14, y, pageW - 14, y);
-      y += 6;
-
-      doc.setFont('times', 'bold');
-      doc.setFontSize(11);
-      doc.text(`Students Batch: ${rem.studentsBatch || '-'}`, 14, y, { align: 'left' });
-      doc.text(`Academic Year: ${state.course.ay || '-'}`, pageW / 2, y, { align: 'center' });
-      doc.text(`Sem: ${rem.semLabel || state.course.sem || '-'}`, pageW - 14, y, { align: 'right' });
-      y += 6.5;
-
-      const subjFull = [state.course.code, state.course.name].filter(Boolean).join(' – ') || '-';
-      doc.text(`Class: ${state.course.batch || '-'}`, 14, y, { align: 'left' });
-      doc.text(`Subject: ${subjFull}`, pageW / 2, y, { align: 'center' });
-      doc.text(`Faculty: ${state.course.faculty || '-'}`, pageW - 14, y, { align: 'right' });
-      y += 4;
-      doc.line(14, y, pageW - 14, y);
-      y += 2;
-
-      const sessCols = rem.sessions.length;
-      const paddedSessions = [...rem.sessions];
-
-      doc.autoTable({
-        startY: y + 3.5,
-        head: [
-          [
-            { content: 'Sl. No', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Reg. No.', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Student Name', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            ...(sessCols > 0 ? [{ content: 'Attendance (Date & Hour)', colSpan: sessCols, styles: { halign: 'center' } }] : []),
-            { content: 'Assignment', colSpan: 2, styles: { halign: 'center' } },
-            { content: 'Examination', colSpan: 2, styles: { halign: 'center' } }
-          ],
-          [
-            ...paddedSessions.map(s => s.label || ''),
-            'Date of\nSubmission',
-            `Marks(${rem.assignMax})`,
-            'Date of\nConduction',
-            `Max Mark(${rem.examMax})`
-          ]
-        ],
-        body: students.map((s, idx) => {
-          const rec = rem.records[s.id] || {};
-          return [
-            idx + 1,
-            s.regNo || '',
-            s.name,
-            ...paddedSessions.map(sess => (sess.id && rem.attendance[sess.id] ? (rem.attendance[sess.id][s.id] || '') : '')),
-            rec.assignDate || '',
-            rec.assignMark ?? '',
-            rec.examDate || '',
-            rec.examMark ?? ''
-          ];
-        }),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 7.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.8 },
-        didParseCell: d => {
-          if (d.section === 'body' && d.cell.raw === 'AB') {
-            d.cell.styles.textColor = [220, 38, 38];
-            d.cell.styles.fontStyle = 'bold';
-          }
-        }
-      });
-
-      let endY = doc.lastAutoTable.finalY + 6;
-      if ((rem.topics || '').trim()) {
-        doc.setFont('times', 'bold');
-        doc.setFontSize(8.5);
-        doc.text('Remedial Topics Covered:', 14, endY);
-        endY += 4;
-        doc.setFont('times', 'normal');
-        const topicLines = doc.splitTextToSize(rem.topics.trim(), pageW - 28);
-        doc.text(topicLines, 14, endY);
-        endY += topicLines.length * 4 + 4;
-      }
-
-      doc.setFont('times', 'bold');
-      doc.setFontSize(9.5);
-      doc.text('Faculty I/c', 18, endY + 10);
-      doc.text('HoD', pageW - 18, endY + 10, { align: 'right' });
-      doc.save(`${state.course.code || 'KTU'}_Remedial_Classes.pdf`);
-    }
-
-    function ensureLearnerCategoryConfig() {
-      const rem = ensureRemedialState();
-      if (!rem.learnerCategory || typeof rem.learnerCategory !== 'object') {
-        rem.learnerCategory = {
-          testKey: 'series1',
-          slowMaxPct: 50,
-          fastMinPct: 75,
-          overrides: {}
-        };
-      }
-      if (!rem.learnerCategory.overrides) rem.learnerCategory.overrides = {};
-      return rem.learnerCategory;
-    }
-
-    function syncLearnerCategoryConfig() {
-      const lc = ensureLearnerCategoryConfig();
-      const nextTest = document.getElementById('lc-test').value;
-      if (nextTest !== lc.testKey) {
-        lc.testKey = nextTest;
-        lc.overrides = {};
-      }
-      lc.slowMaxPct = Math.max(1, Math.min(99, parseFloat(document.getElementById('lc-slow-pct').value) || 50));
-      lc.fastMinPct = Math.max(lc.slowMaxPct + 1, Math.min(100, parseFloat(document.getElementById('lc-fast-pct').value) || 75));
-      persistState();
-      renderLearnerCategoryTable();
-    }
-
-    function resetLearnerOverrides() {
-      const lc = ensureLearnerCategoryConfig();
-      lc.overrides = {};
-      persistState();
-      renderLearnerCategoryTable();
-      showToast('Recalculated SL / AL / FL from marks.');
-    }
-
-    function computeStudentCategory(stuId) {
-      const lc = ensureLearnerCategoryConfig();
-      if (lc.overrides[stuId]) return lc.overrides[stuId];
-      const maxTot = getAssessmentMaxTotal(lc.testKey);
-      const raw = getStudentAssessmentTotal(lc.testKey, stuId);
-      const val = parseFloat(raw);
-      if (isNaN(val) || maxTot <= 0) return '';
-      const pct = (val / maxTot) * 100;
-      if (pct < lc.slowMaxPct) return 'SL';
-      if (pct >= lc.fastMinPct) return 'FL';
-      return 'AL';
-    }
-
-    function setManualLearnerCategory(stuId, cat) {
-      const lc = ensureLearnerCategoryConfig();
-      lc.overrides[stuId] = lc.overrides[stuId] === cat ? '' : cat;
-      persistState();
-      renderLearnerCategoryTable();
-    }
-
-    function sendSlowLearnersToRemedial() {
-      const rem = ensureRemedialState();
-      const slIds = state.students.filter(s => computeStudentCategory(s.id) === 'SL').map(s => s.id);
-      if (!slIds.length) {
-        showToast('No students currently categorized as Slow Learner (SL).');
-        return;
-      }
-      rem.selectedIds = slIds;
-      persistState();
-      renderRemedialPicker();
-      renderRemedialMatrix();
-      showToast(`Added ${slIds.length} Slow Learner(s) to Remedial Classes.`);
-    }
-
-    function renderLearnerCategoryTable() {
-      const lc = ensureLearnerCategoryConfig();
-      const box = document.getElementById('lc-table-container');
-      const strip = document.getElementById('lc-summary-strip');
-      if (!box) return;
-      let sl = 0, al = 0, fl = 0;
-      const rows = state.students.map((s, idx) => {
-        const cat = computeStudentCategory(s.id);
-        if (cat === 'SL') sl++;
-        else if (cat === 'AL') al++;
-        else if (cat === 'FL') fl++;
-        const raw = getStudentAssessmentTotal(lc.testKey, s.id);
-        const maxTot = getAssessmentMaxTotal(lc.testKey);
-        const tick = (target) => `<td onclick="setManualLearnerCategory('${s.id}', '${target}')" class="border border-slate-300 p-1.5 text-center cursor-pointer select-none font-extrabold text-sm ${cat === target ? 'bg-indigo-50 text-indigo-800' : 'text-slate-300'}">${cat === target ? '✓' : ''}</td>`;
-        return `
-          <tr>
-            <td class="border border-slate-300 p-1.5 text-center font-bold">${idx + 1}</td>
-            <td class="border border-slate-300 p-1.5 text-center font-mono">${s.regNo || ''}</td>
-            <td class="border border-slate-300 p-1.5 font-semibold">${s.name}</td>
-            <td class="border border-slate-300 p-1.5 text-center text-[11px]">${raw === '' ? '-' : `${raw}/${maxTot || '-'}`}</td>
-            ${tick('SL')}
-            ${tick('AL')}
-            ${tick('FL')}
-          </tr>
-        `;
-      }).join('');
-      if (strip) {
-        strip.innerHTML = `
-          <span class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800">SL (Slow): ${sl}</span>
-          <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">AL (Average): ${al}</span>
-          <span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800">FL (Fast): ${fl}</span>
-        `;
-      }
-      box.innerHTML = `
-        <table class="w-full border-collapse text-xs">
-          <thead>
-            <tr class="bg-slate-50">
-              <th rowspan="2" class="border border-slate-300 p-1.5 text-center">Sl. No.</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 text-center">Reg. No. of the Student</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 text-center">Name of the Student</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 text-center">Mark</th>
-              <th colspan="3" class="border border-slate-300 p-1.5 text-center">${state.course.code || ''}<br/><span class="text-[10px] font-semibold">${state.course.name || ''}</span></th>
-            </tr>
-            <tr class="bg-slate-50">
-              <th class="border border-slate-300 p-1.5 w-14">SL</th>
-              <th class="border border-slate-300 p-1.5 w-14">AL</th>
-              <th class="border border-slate-300 p-1.5 w-14">FL</th>
-            </tr>
-          </thead>
-          <tbody>${rows || `<tr><td colspan="7" class="p-4 text-center text-slate-400">No students in roster.</td></tr>`}</tbody>
-        </table>
-      `;
-    }
-
-    function buildLearnerCategorySheetHtml() {
-      const rem = ensureRemedialState();
-      const lc = ensureLearnerCategoryConfig();
-      const testHeading = lc.testKey === 'series2' ? 'Internal Assessment - II' : 'Internal Assessment - I';
-      const logoHtml = state.logoDataUrl
-        ? `<div style="text-align:center;margin-bottom:4px;"><img src="${state.logoDataUrl}" alt="College Logo" style="width:100%;max-height:95px;object-fit:contain;display:block;margin:0 auto;" /></div>`
-        : '';
-      return `
-        ${logoHtml}
-        <div style="text-align:center;margin-bottom:6px;line-height:1.5;">
-          <div style="font-size:16px;font-weight:800;">Category of Students</div>
-          <div style="font-size:13.5px;font-weight:700;">${rem.department || ''}</div>
-        </div>
-        <div style="font-size:13px;font-weight:700;line-height:1.5;margin-bottom:8px;border-top:1.5px solid #000;border-bottom:1.5px solid #000;padding:7px 4px;">
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;">
-            <span style="text-align:left;">Students Batch: ${rem.studentsBatch || '-'}</span>
-            <span style="text-align:center;">Academic Year: ${state.course.ay || '-'}</span>
-            <span style="text-align:right;">Sem: ${state.course.sem || '-'}</span>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;">
-            <span style="text-align:left;">Class: ${state.course.batch || '-'}</span>
-            <span style="text-align:center;">${testHeading}</span>
-            <span style="text-align:right;">Faculty: ${state.course.faculty || '-'}</span>
-          </div>
-        </div>
-        <table style="width:100%;border-collapse:collapse;font-size:10.5px;background:#fff;">
-          <thead>
-            <tr>
-              <th rowspan="2" style="border:1px solid #000;padding:4px;text-align:center;">Sl. No.</th>
-              <th rowspan="2" style="border:1px solid #000;padding:4px;text-align:center;">Reg. No. of the Student</th>
-              <th rowspan="2" style="border:1px solid #000;padding:4px;text-align:center;">Name of the Student</th>
-              <th colspan="3" style="border:1px solid #000;padding:4px;text-align:center;">${state.course.code || ''}<br/>${state.course.name || ''}</th>
-            </tr>
-            <tr>
-              <th style="border:1px solid #000;padding:4px;width:44px;">SL</th>
-              <th style="border:1px solid #000;padding:4px;width:44px;">AL</th>
-              <th style="border:1px solid #000;padding:4px;width:44px;">FL</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${state.students.map((s, idx) => {
-              const cat = computeStudentCategory(s.id);
-              return `
-                <tr>
-                  <td style="border:1px solid #000;padding:4px;text-align:center;">${idx + 1}</td>
-                  <td style="border:1px solid #000;padding:4px;text-align:center;">${s.regNo || ''}</td>
-                  <td style="border:1px solid #000;padding:4px;">${s.name}</td>
-                  <td style="border:1px solid #000;padding:4px;text-align:center;font-weight:800;">${cat === 'SL' ? '✓' : ''}</td>
-                  <td style="border:1px solid #000;padding:4px;text-align:center;font-weight:800;">${cat === 'AL' ? '✓' : ''}</td>
-                  <td style="border:1px solid #000;padding:4px;text-align:center;font-weight:800;">${cat === 'FL' ? '✓' : ''}</td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-        <p style="margin-top:8px;font-size:10px;">SL - Slow Learner; AL - Average Learner; FL - Fast Learner. Please tick appropriately</p>
-        <div style="margin-top:24px;text-align:right;font-size:10.5px;font-weight:700;">Faculty in Charge</div>
-      `;
-    }
-
-    function previewLearnerCategoryReport() {
-      openSectionPrintPreview('Category of Students (SL / AL / FL)', buildLearnerCategorySheetHtml(), downloadLearnerCategoryPdf);
-    }
-
-    async function downloadLearnerCategoryPdf() {
-      const rem = ensureRemedialState();
-      const lc = ensureLearnerCategoryConfig();
-      const testHeading = lc.testKey === 'series2' ? 'Internal Assessment - II' : 'Internal Assessment - I';
+    async function downloadExitSurveyQuestionnairePdf() {
+      if (!state.exitSurveyQuestions || !state.exitSurveyQuestions.length) buildSurveyFromSyllabus(true);
       await ensurePdfLibs();
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF('p', 'mm', 'a4');
-      const pageW = doc.internal.pageSize.getWidth();
-      let y = 8;
-      if (state.logoDataUrl) {
-        try {
-          const props = doc.getImageProperties(state.logoDataUrl);
-          const targetW = pageW - 28;
-          const h = Math.min((props.height / props.width) * targetW, 30);
-          doc.addImage(state.logoDataUrl, getPdfImgFormat(state.logoDataUrl), 14, y, targetW, h, undefined, 'FAST');
-          y += h + 3;
-        } catch (e) {}
-      }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(14.5);
-      doc.text('Category of Students', pageW / 2, y, { align: 'center' });
-      y += 6;
-      doc.setFontSize(11.5);
-      doc.text(rem.department || '', pageW / 2, y, { align: 'center' });
-      y += 4;
-      doc.setLineWidth(0.35);
-      doc.line(14, y, pageW - 14, y);
-      y += 6;
-
-      doc.setFont('times', 'bold');
-      doc.setFontSize(11);
-      doc.text(`Students Batch: ${rem.studentsBatch || '-'}`, 14, y, { align: 'left' });
-      doc.text(`Academic Year: ${state.course.ay || '-'}`, pageW / 2, y, { align: 'center' });
-      doc.text(`Sem: ${rem.semLabel || state.course.sem || '-'}`, pageW - 14, y, { align: 'right' });
-      y += 6.5;
-
-      doc.text(`Class: ${state.course.batch || '-'}`, 14, y, { align: 'left' });
-      doc.text(testHeading, pageW / 2, y, { align: 'center' });
-      doc.text(`Faculty: ${state.course.faculty || '-'}`, pageW - 14, y, { align: 'right' });
-      y += 4;
-      doc.line(14, y, pageW - 14, y);
-      y += 2;
-
+      const startY = addCommonPdfHeader(doc, 'COURSE EXIT SURVEY QUESTIONNAIRE');
       doc.autoTable({
-        startY: y + 4,
-        head: [
-          [
-            { content: 'Sl. No.', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Reg. No. of the Student', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Name of the Student', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: `${state.course.code || ''}\n${state.course.name || ''}`, colSpan: 3, styles: { halign: 'center' } }
-          ],
-          ['SL', 'AL', 'FL']
-        ],
-        body: state.students.map((s, idx) => {
-          const cat = computeStudentCategory(s.id);
-          return [
-            idx + 1,
-            s.regNo || '',
-            s.name,
-            cat === 'SL' ? 'X' : '',
-            cat === 'AL' ? 'X' : '',
-            cat === 'FL' ? 'X' : ''
-          ];
-        }),
+        startY,
+        head: [['Sl.', 'CO', 'Course Exit Survey Question', '1', '2', '3']],
+        body: state.exitSurveyQuestions.map((q, idx) => [idx + 1, q.co || '', q.question || '-', '', '', '']),
         theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 2 },
-        columnStyles: { 3: { cellWidth: 14 }, 4: { cellWidth: 14 }, 5: { cellWidth: 14 } }
+        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.25, halign: 'center', valign: 'middle', fontSize: 10 },
+        columnStyles: { 0: { cellWidth: 12 }, 1: { cellWidth: 16 }, 2: { halign: 'justify' }, 3: { cellWidth: 12 }, 4: { cellWidth: 12 }, 5: { cellWidth: 12 } }
       });
-
-      let endY = doc.lastAutoTable.finalY + 6;
+      const y = doc.lastAutoTable.finalY + 7;
       doc.setFont('times', 'normal');
-      doc.setFontSize(8.5);
-      doc.text('SL - Slow Learner; AL - Average Learner; FL - Fast Learner. Please tick appropriately', 14, endY);
-      doc.setFont('times', 'bold');
       doc.setFontSize(9.5);
-      doc.text('Faculty in Charge', pageW - 14, endY + 12, { align: 'right' });
-      doc.save(`${state.course.code || 'KTU'}_Category_of_Students_${lc.testKey === 'series2' ? 'IA2' : 'IA1'}.pdf`);
+      doc.text('Note: Rate each statement on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).', 14, y);
+      addCommonPdfFooter(doc, y + 4);
+      doc.save(`${state.course.code || 'KTU'}_Exit_Survey_Questionnaire.pdf`);
     }
 
-    /* ---------------- 9. COURSE INFORMATION SHEET & HOUR-WISE LESSON PLAN ---------------- */
-    const NBA_PO_DEFINITIONS = [
-      ['PO1', 'Engineering Knowledge', 'PO7', 'Ethics'],
-      ['PO2', 'Problem Analysis', 'PO8', 'Individual and Collaborative Team Work'],
-      ['PO3', 'Design/Development of Solutions', 'PO9', 'Communication'],
-      ['PO4', 'Conduct Investigations of Complex Problems', 'PO10', 'Project Management and Finance'],
-      ['PO5', 'Engineering Tool Usage', 'PO11', 'Life-Long Learning'],
-      ['PO6', 'The Engineer and The World', '', '']
-    ];
+    async function downloadExitSurveyPdf() {
+      const baseCos = state.cos.length ? state.cos.map(c => c.code) : ['CO1', 'CO2'];
+      const qCos = (state.exitSurveyQuestions || []).map(q => (q.co || '').trim()).filter(Boolean);
+      const coCodes = Array.from(new Set([...baseCos, ...qCos]));
+      const coAvgs = computeExitSurveyCoAverages(coCodes);
+      await ensurePdfLibs();
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF('p', 'mm', 'a4');
+      const startY = addCommonPdfHeader(doc, 'COURSE EXIT SURVEY — CO-WISE REPORT');
+      const body = state.students.map((s, i) => {
+        const row = state.exitSurveyMarks[s.id] || {};
+        return [s.roll || i + 1, s.regNo || '-', s.name, ...coCodes.map(c => row[c] ?? '-')];
+      });
+      body.push([
+        { content: 'Average (Out of 3.0)', colSpan: 3, styles: { halign: 'right', fontStyle: 'bold' } },
+        ...coCodes.map(c => ({ content: coAvgs[c], styles: { fontStyle: 'bold' } }))
+      ]);
+      doc.autoTable({
+        startY,
+        head: [['Sl.', 'Reg No', 'Student Name', ...coCodes]],
+        body,
+        theme: 'plain',
+        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.25, halign: 'center', valign: 'middle', fontSize: 9.5 },
+        columnStyles: { 2: { halign: 'left' } }
+      });
+      const y = doc.lastAutoTable.finalY + 7;
+      doc.setFont('times', 'normal');
+      doc.setFontSize(9.5);
+      doc.text('Note: Evaluated on a scale of 1 to 3 (1 = Low, 2 = Moderate, 3 = High).', 14, y);
+      addCommonPdfFooter(doc, y + 4);
+      doc.save(`${state.course.code || 'KTU'}_Exit_Survey_Report.pdf`);
+    }
 
+    /* ---------------- 3. COURSE PLAN (FM01(b)) ---------------- */
     function ensureCoursePlanState() {
       if (!state.coursePlan || typeof state.coursePlan !== 'object') {
-        state.coursePlan = {
-          formNo: 'ASET-…./DS04/ FM01(b)',
-          department: (state.remedial && state.remedial.department) || '',
-          studentBatch: state.course.batch || '',
-          category: 'PCC',
-          l: '3',
-          t: '1',
-          p: '0',
-          credits: '4',
-          introYear: '2024',
-          prerequisite: '',
-          coTargets: {},
-          poMap: {},
-          psoMap: {},
-          pso1Def: '',
-          pso2Def: '',
-          rows: [],
-          variations: [{ id: 'v1', planned: '', actual: '', comments: '' }],
-          textbooks: '',
-          references: '',
-          moocLinks: '',
-          beyondSyllabus: [{ id: 'b1', topic: '', action: '', date: '' }]
-        };
+        state.coursePlan = createDefaultCourseState().coursePlan;
       }
       const cp = state.coursePlan;
-      if (!cp.coTargets) cp.coTargets = {};
-      if (!cp.poMap) cp.poMap = {};
-      if (!cp.psoMap) cp.psoMap = {};
       if (!Array.isArray(cp.rows)) cp.rows = [];
-      if (!Array.isArray(cp.variations) || !cp.variations.length) {
-        cp.variations = [{ id: 'v1', planned: '', actual: '', comments: '' }];
-      }
-      if (!Array.isArray(cp.beyondSyllabus) || !cp.beyondSyllabus.length) {
-        cp.beyondSyllabus = [{ id: 'b1', topic: '', action: '', date: '' }];
-      }
+      if (!Array.isArray(cp.variations)) cp.variations = [{ id: 'v1', planned: '', actual: '', comments: '' }];
+      if (!Array.isArray(cp.beyondSyllabus)) cp.beyondSyllabus = [{ id: 'b1', topic: '', action: '', date: '' }];
+      if (!cp.coTargets || typeof cp.coTargets !== 'object') cp.coTargets = {};
+      if (!cp.poMap || typeof cp.poMap !== 'object') cp.poMap = {};
+      if (!cp.psoMap || typeof cp.psoMap !== 'object') cp.psoMap = {};
       return cp;
     }
 
     function initCoursePlanTab() {
       const cp = ensureCoursePlanState();
-      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
-      setVal('cp-form-no', cp.formNo);
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+      setVal('cp-form-no', cp.formNo ?? '');
       setVal('cp-dept', cp.department || (state.remedial && state.remedial.department) || '');
       setVal('cp-batch', cp.studentBatch || state.course.batch || '');
-      setVal('cp-category', cp.category);
-      setVal('cp-l', cp.l);
-      setVal('cp-t', cp.t);
-      setVal('cp-p', cp.p);
-      setVal('cp-credits', cp.credits);
-      setVal('cp-intro-year', cp.introYear);
-      setVal('cp-prereq', cp.prerequisite);
-      setVal('cp-textbooks', cp.textbooks);
-      setVal('cp-references', cp.references);
-      setVal('cp-mooc-links', cp.moocLinks);
-      setVal('cp-pso1-def', cp.pso1Def);
-      setVal('cp-pso2-def', cp.pso2Def);
+      setVal('cp-category', cp.category || 'PCC');
+      setVal('cp-l', cp.l ?? '3');
+      setVal('cp-t', cp.t ?? '1');
+      setVal('cp-p', cp.p ?? '0');
+      setVal('cp-credits', cp.credits ?? '4');
+      setVal('cp-intro-year', cp.introYear || '2024');
+      setVal('cp-prereq', cp.prerequisite || '');
+      setVal('cp-textbooks', cp.textbooks || '');
+      setVal('cp-references', cp.references || '');
+      setVal('cp-mooc-links', cp.moocLinks || '');
+      setVal('cp-pso1-def', cp.pso1Def || '');
+      setVal('cp-pso2-def', cp.pso2Def || '');
       renderCoursePlanCoMapping();
       renderCoursePlanLessonTable();
       renderCoursePlanExtras();
@@ -4101,89 +3376,85 @@
       persistState();
     }
 
-    function computeMappingAverages() {
+    function getCoPoAverages() {
       const cp = ensureCoursePlanState();
-      const cos = state.cos.length ? state.cos : [{ code: 'CO1' }, { code: 'CO2' }];
-      const poAvgs = {};
-      for (let i = 1; i <= 12; i++) {
-        const key = `PO${i}`;
-        const vals = cos.map(c => parseFloat((cp.poMap[c.code] || {})[key])).filter(v => !isNaN(v) && v > 0);
-        poAvgs[key] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : '';
-      }
-      const psoAvgs = {};
-      ['PSO-1', 'PSO-2'].forEach(key => {
-        const vals = cos.map(c => parseFloat((cp.psoMap[c.code] || {})[key])).filter(v => !isNaN(v) && v > 0);
-        psoAvgs[key] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : '';
+      const cos = state.cos || [];
+      const pos = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
+      const poAvg = {};
+      pos.forEach(p => {
+        const vals = cos.map(c => parseFloat((cp.poMap[c.code] || {})[p])).filter(v => !isNaN(v) && v > 0);
+        poAvg[p] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : '';
       });
-      return { poAvgs, psoAvgs };
+      const psoAvg = {};
+      ['PSO1', 'PSO2'].forEach(ps => {
+        const vals = cos.map(c => parseFloat((cp.psoMap[c.code] || {})[ps])).filter(v => !isNaN(v) && v > 0);
+        psoAvg[ps] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : '';
+      });
+      return { poAvg, psoAvg };
     }
 
-    function setCoursePlanMapValue(type, coCode, key, val) {
+    function setCoursePlanMapCell(kind, coCode, key, val) {
       const cp = ensureCoursePlanState();
-      const cleaned = val === '' ? '' : Math.max(1, Math.min(3, parseInt(val, 10) || ''));
-      if (type === 'target') {
-        cp.coTargets[coCode] = val.trim();
-      } else if (type === 'po') {
-        if (!cp.poMap[coCode]) cp.poMap[coCode] = {};
-        cp.poMap[coCode][key] = cleaned;
-      } else if (type === 'pso') {
-        if (!cp.psoMap[coCode]) cp.psoMap[coCode] = {};
-        cp.psoMap[coCode][key] = cleaned;
-      }
+      const store = kind === 'po' ? cp.poMap : cp.psoMap;
+      if (!store[coCode]) store[coCode] = {};
+      store[coCode][key] = val;
       persistState();
-      renderCoursePlanCoMapping();
+      const { poAvg, psoAvg } = getCoPoAverages();
+      if (kind === 'po') {
+        const el = document.getElementById(`cp-avg-${key}`);
+        if (el) el.textContent = poAvg[key] || '';
+      } else {
+        const el = document.getElementById(`cp-avg-${key}`);
+        if (el) el.textContent = psoAvg[key] || '';
+      }
     }
 
     function renderCoursePlanCoMapping() {
-      const cp = ensureCoursePlanState();
       const box = document.getElementById('cp-co-mapping-container');
       if (!box) return;
-      const cos = state.cos.length ? state.cos : [{ code: 'CO1', description: '', level: 'K2' }];
-      const { poAvgs, psoAvgs } = computeMappingAverages();
-      const poKeys = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
+      const cp = ensureCoursePlanState();
+      const cos = state.cos || [];
+      const pos = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
+      const { poAvg, psoAvg } = getCoPoAverages();
       box.innerHTML = `
         <table class="w-full border-collapse text-[11px]">
           <thead>
             <tr class="bg-slate-50">
-              <th rowspan="2" class="border border-slate-300 p-1.5">CO</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5">Target %</th>
-              <th colspan="12" class="border border-slate-300 p-1">Program Outcomes (PO1–PO12)</th>
-              <th colspan="2" class="border border-slate-300 p-1">PSOs</th>
-            </tr>
-            <tr class="bg-slate-50">
-              ${poKeys.map(k => `<th class="border border-slate-300 p-1 w-9">${k}</th>`).join('')}
-              <th class="border border-slate-300 p-1 w-11">PSO-1</th>
-              <th class="border border-slate-300 p-1 w-11">PSO-2</th>
+              <th class="border border-slate-300 p-1 w-12">CO</th>
+              <th class="border border-slate-300 p-1 w-16">Target %</th>
+              ${pos.map(p => `<th class="border border-slate-300 p-1 w-12">${p}</th>`).join('')}
+              <th class="border border-slate-300 p-1 w-14 bg-indigo-50">PSO1</th>
+              <th class="border border-slate-300 p-1 w-14 bg-indigo-50">PSO2</th>
             </tr>
           </thead>
           <tbody>
             ${cos.map(c => {
-              const tVal = cp.coTargets[c.code] ?? '50%';
-              const pRow = cp.poMap[c.code] || {};
-              const sRow = cp.psoMap[c.code] || {};
+              const tgt = cp.coTargets[c.code] ?? '50%';
+              const poRow = cp.poMap[c.code] || {};
+              const psoRow = cp.psoMap[c.code] || {};
               return `
                 <tr>
                   <td class="border border-slate-300 p-1 text-center font-extrabold">${c.code}</td>
                   <td class="border border-slate-300 p-1 text-center">
-                    <input type="text" value="${tVal}" onchange="setCoursePlanMapValue('target', '${c.code}', '', this.value)" class="w-12 rounded border border-slate-300 px-1 py-0.5 text-[11px] font-bold text-center" />
+                    <input type="text" value="${tgt}" onchange="state.coursePlan.coTargets['${c.code}'] = this.value.trim(); persistState();" class="w-12 max-w-full rounded border border-slate-300 px-1 py-0.5 text-center font-bold" />
                   </td>
-                  ${poKeys.map(k => `
+                  ${pos.map(p => `
                     <td class="border border-slate-300 p-0.5 text-center">
-                      <select onchange="setCoursePlanMapValue('po', '${c.code}', '${k}', this.value)" class="w-full bg-white text-[11px] font-bold text-center py-0.5">
-                        <option value="" ${!pRow[k] ? 'selected' : ''}>-</option>
-                        <option value="1" ${String(pRow[k]) === '1' ? 'selected' : ''}>1</option>
-                        <option value="2" ${String(pRow[k]) === '2' ? 'selected' : ''}>2</option>
-                        <option value="3" ${String(pRow[k]) === '3' ? 'selected' : ''}>3</option>
+                      <select onchange="setCoursePlanMapCell('po', '${c.code}', '${p}', this.value)" class="w-10 max-w-full rounded border border-slate-200 bg-white text-center font-bold">
+                        <option value="" ${!poRow[p] ? 'selected' : ''}>-</option>
+                        <option value="1" ${String(poRow[p]) === '1' ? 'selected' : ''}>1</option>
+                        <option value="2" ${String(poRow[p]) === '2' ? 'selected' : ''}>2</option>
+                        <option value="3" ${String(poRow[p]) === '3' ? 'selected' : ''}>3</option>
                       </select>
                     </td>
                   `).join('')}
-                  ${['PSO-1', 'PSO-2'].map(k => `
-                    <td class="border border-slate-300 p-0.5 text-center">
-                      <select onchange="setCoursePlanMapValue('pso', '${c.code}', '${k}', this.value)" class="w-full bg-white text-[11px] font-bold text-center py-0.5">
-                        <option value="" ${!sRow[k] ? 'selected' : ''}>-</option>
-                        <option value="1" ${String(sRow[k]) === '1' ? 'selected' : ''}>1</option>
-                        <option value="2" ${String(sRow[k]) === '2' ? 'selected' : ''}>2</option>
-                        <option value="3" ${String(sRow[k]) === '3' ? 'selected' : ''}>3</option>
+                  ${['PSO1', 'PSO2'].map(ps => `
+                    <td class="border border-slate-300 p-0.5 text-center bg-indigo-50/40">
+                      <select onchange="setCoursePlanMapCell('pso', '${c.code}', '${ps}', this.value)" class="w-10 max-w-full rounded border border-indigo-200 bg-white text-center font-bold">
+                        <option value="" ${!psoRow[ps] ? 'selected' : ''}>-</option>
+                        <option value="1" ${String(psoRow[ps]) === '1' ? 'selected' : ''}>1</option>
+                        <option value="2" ${String(psoRow[ps]) === '2' ? 'selected' : ''}>2</option>
+                        <option value="3" ${String(psoRow[ps]) === '3' ? 'selected' : ''}>3</option>
                       </select>
                     </td>
                   `).join('')}
@@ -4191,309 +3462,210 @@
               `;
             }).join('')}
             <tr class="bg-slate-100 font-extrabold">
-              <td colspan="2" class="border border-slate-300 p-1 text-center">AVG</td>
-              ${poKeys.map(k => `<td class="border border-slate-300 p-1 text-center">${poAvgs[k] || ''}</td>`).join('')}
-              <td class="border border-slate-300 p-1 text-center">${psoAvgs['PSO-1'] || ''}</td>
-              <td class="border border-slate-300 p-1 text-center">${psoAvgs['PSO-2'] || ''}</td>
+              <td colspan="2" class="border border-slate-300 p-1.5 text-right">AVG</td>
+              ${pos.map(p => `<td id="cp-avg-${p}" class="border border-slate-300 p-1 text-center">${poAvg[p] || ''}</td>`).join('')}
+              <td id="cp-avg-PSO1" class="border border-slate-300 p-1 text-center">${psoAvg.PSO1 || ''}</td>
+              <td id="cp-avg-PSO2" class="border border-slate-300 p-1 text-center">${psoAvg.PSO2 || ''}</td>
             </tr>
           </tbody>
         </table>
       `;
     }
 
-    function parseSyllabusIntoPlanRows(rawText) {
-      const text = String(rawText || '').replace(/\r/g, '\n');
+    function updateCoursePlanHourTotalsInPlace() {
       const cp = ensureCoursePlanState();
-
-      const formatNumberedLines = (block) => {
-        return String(block || '')
-          .replace(/\s+(?=\d+\.\s+[A-Z])/g, '\n')
-          .split('\n')
-          .map(l => l.replace(/\s{2,}/g, ' ').trim())
-          .filter(Boolean)
-          .join('\n');
-      };
-
-      // Extract Text Books / References / NPTEL-MOOCs preserving exact numbered line-by-line structure
-      const tbMatch = text.match(/Text\s*Books?\s*[:\-]?\s*([\s\S]*?)(?=(?:\n|\s{2,})(?:References?|Course\s*Outcomes?|Module\s*[-–:]?\s*(?:1|I)\b|NPTEL|Swayam|MOOC|Video\s*Links?|$))/i);
-      if (tbMatch && tbMatch[1].trim() && !cp.textbooks) {
-        cp.textbooks = formatNumberedLines(tbMatch[1]);
-      }
-      const refMatch = text.match(/References?\s*[:\-]?\s*([\s\S]*?)(?=(?:\n|\s{2,})(?:Text\s*Books?|Course\s*Outcomes?|Module\s*[-–:]?\s*(?:1|I)\b|NPTEL|Swayam|MOOC|Video\s*Links?|$))/i);
-      if (refMatch && refMatch[1].trim() && !cp.references) {
-        cp.references = formatNumberedLines(refMatch[1]);
-      }
-      const moocMatch = text.match(/(?:NPTEL\s*\/?\s*Swayam|MOOCs?|Online\s*Courses?|Video\s*Links?)\s*[^\n:]*[:\-]?\s*([\s\S]*?)(?=(?:\n|\s{2,})(?:Text\s*Books?|References?|Course\s*Outcomes?|Module\s*[-–:]?\s*(?:1|I)\b|Content\s*beyond|$))/i);
-      if (moocMatch && moocMatch[1].trim() && !cp.moocLinks) {
-        cp.moocLinks = formatNumberedLines(moocMatch[1]);
-      }
-
-      // Match Module / Unit headings anywhere in extracted PDF text (e.g. "Module 1", "MODULE - I", "Unit 2")
-      const romanMap = { I: '1', II: '2', III: '3', IV: '4', V: '5', VI: '6' };
-      const modRegex = /\b(?:Module|Unit)\s*[-–:]?\s*([1-6]|VI|IV|V|III|II|I)\b\s*[:.\-\)]?\s*/gi;
-      const matches = [];
-      let m;
-      while ((m = modRegex.exec(text)) !== null) {
-        // Skip references like "Module 1 tutorial" or "(Module 2)" inside a sentence
-        const prevChar = m.index > 0 ? text[m.index - 1] : '\n';
-        if (prevChar === '(' || prevChar === '[') continue;
-        const rawNum = m[1].toUpperCase();
-        const modNum = romanMap[rawNum] || rawNum;
-        if (!matches.some(x => x.modNum === modNum)) {
-          matches.push({ modNum, start: m.index, contentStart: m.index + m[0].length });
-        }
-      }
-
-      const cleanSyllabusArtifacts = (str) => {
-        return String(str || '')
-          .split(/\*?\s*(?:Course\s*Outcomes?|CO\s*[-:]?\s*[1-9]\b|Bloom'?s\s*(?:Taxonomy|Level)|Cognitive\s*Knowledge|CO\s*[-–]\s*PO\s*Mapping|Proposed\s*mapping|Assessment\s*Pattern|Mark\s*Distribution|End\s*Semester\s*Examination|Continuous\s*Internal\s*Evaluation|Text\s*Books?|References?)\b/i)[0]
-          .split(/\bRemember\s*,\s*Understand\s*,\s*Apply\b/i)[0]
-          .replace(/\(\s*\d+\s*(?:hrs?|hours?|contact\s*hours?)\s*\)/gi, ' ')
-          .replace(/[\(\[]\s*[KL][1-6]\s*[\)\]]/gi, ' ')
-          .replace(/\b[KL][1-6]\b/g, ' ')
-          .replace(/\bCO\s*[-:]?\s*[1-9]\b/gi, ' ')
-          .replace(/\s{2,}/g, ' ')
-          .trim();
-      };
-
-      const isBloomNoise = (seg) => /^(?:Remember|Understand|Apply|Analyse|Analyze|Evaluate|Create|Syllabus|Module|Course\s*Outcomes?|Hours?|Credits?|L\s*T\s*P\s*C|CO\s*[-–]\s*PO.*)$/i.test(seg.replace(/[,.:;()]+$/g, '').trim());
-
-      const splitIntoTopics = (block) => {
-        const cleaned = cleanSyllabusArtifacts(
-          String(block || '')
-            .replace(/\n+/g, ' ')
-            .replace(/\s{2,}/g, ' ')
-            .trim()
-        );
-        if (!cleaned) return [];
-
-        // Split sequentially by sentences, semicolons, hyphens, colons, and commas into distinct ordered syllabus items
-        const rawSegments = cleaned
-          .split(/\s*;\s*|\.\s+|\s+-\s+/)
-          .map(s => s.replace(/^[•\-–\d.)\s]+/, '').trim())
-          .filter(Boolean);
-
-        const items = [];
-        rawSegments.forEach(seg => {
-          // Handle "Heading: item1, item2, item3" by keeping the heading on the first item and splitting remaining comma items
-          const colonIdx = seg.indexOf(':');
-          let prefix = '';
-          let rest = seg;
-          if (colonIdx > 0 && colonIdx < 45) {
-            prefix = seg.slice(0, colonIdx + 1).trim();
-            rest = seg.slice(colonIdx + 1).trim();
-          }
-          const subItems = rest
-            .split(/\s*,\s*/)
-            .map(x => x.replace(/^[•\-–\s]+|[.,;]+$/g, '').trim())
-            .filter(x => x.length > 2 && !isBloomNoise(x));
-
-          if (!subItems.length && prefix && !isBloomNoise(prefix)) {
-            items.push(prefix.replace(/:$/, ''));
-          } else {
-            subItems.forEach((sub, sIdx) => {
-              const label = sIdx === 0 && prefix ? `${prefix} ${sub}` : sub;
-              if (!isBloomNoise(label)) items.push(label);
-            });
-          }
-        });
-
-        // Deduplicate while preserving exact syllabus order
-        const seen = new Set();
-        return items.filter(it => {
-          const key = it.toLowerCase();
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-      };
-
-      const rows = [];
-      if (matches.length) {
-        for (let i = 0; i < matches.length; i++) {
-          const cur = matches[i];
-          const nextStart = i + 1 < matches.length ? matches[i + 1].start : text.length;
-          const rawSegment = text.slice(cur.contentStart, nextStart);
-          const cleanSegment = rawSegment.split(/(?:^|\n|\s{2,})(?:Text\s*Books?|References?|Course\s*Outcomes?|CO\s*[-:]?\s*1\b|Assessment|Evaluation|Scheme|Mark\s*Distribution|End\s*Semester|Continuous\s*Internal)\b/i)[0];
-
-          // Detect prescribed syllabus hours for this module (default 9 hrs) + 4-5 additional hours
-          const hrMatch = cleanSegment.slice(0, 140).match(/[\(\[\-–:,]?\s*(\d{1,2})\s*(?:hrs?|hours?|contact\s*hours?)\s*[\)\]]?/i);
-          const syllabusHrs = hrMatch ? Math.max(4, Math.min(20, parseInt(hrMatch[1], 10))) : 9;
-          const extraHrs = syllabusHrs % 2 === 0 ? 4 : 5;
-          const targetModuleHrs = syllabusHrs + extraHrs;
-
-          const distinctTopics = splitIntoTopics(cleanSegment);
-          const hourlyTopics = [];
-
-          if (distinctTopics.length > targetModuleHrs) {
-            // Group adjacent distinct items evenly across targetModuleHrs so every item is covered once in order
-            const chunkSize = Math.ceil(distinctTopics.length / targetModuleHrs);
-            for (let k = 0; k < distinctTopics.length; k += chunkSize) {
-              hourlyTopics.push(distinctTopics.slice(k, k + chunkSize).join(', '));
-            }
-          } else {
-            // Place each distinct topic string on its own 1-hour row in exact syllabus order (never repeating)
-            hourlyTopics.push(...distinctTopics);
-          }
-
-          const extraLabels = [
-            `Module ${cur.modNum} — Tutorial & analytical problem solving`,
-            `Module ${cur.modNum} — Previous university question paper practice`,
-            `Module ${cur.modNum} — Group discussion & conceptual review`,
-            `Module ${cur.modNum} — Remedial practice & assignment discussion`,
-            `Module ${cur.modNum} — Comprehensive module revision`
-          ];
-          let extraIdx = 0;
-          while (hourlyTopics.length < targetModuleHrs) {
-            hourlyTopics.push(extraLabels[extraIdx % extraLabels.length]);
-            extraIdx++;
-          }
-
-          hourlyTopics.forEach((portion, idx) => {
-            const isExtra = idx >= distinctTopics.length && distinctTopics.length <= targetModuleHrs;
-            rows.push({
-              id: `cp_${Date.now()}_${cur.modNum}_${idx}`,
-              moduleNo: `Module ${cur.modNum}`,
-              plannedPortions: portion,
-              plannedDates: '',
-              plannedHours: 1,
-              methodology: isExtra ? 'L, T, A, P1' : 'L, P1, P2',
-              actualDates: '',
-              actualHours: 1,
-              actualPortions: portion
-            });
-          });
-        }
-      } else if (state.cos.length) {
-        // Fallback when syllabus text has no Module 1..5 headings: expand each CO across 9 + 4 = 13 hrs
-        state.cos.forEach((co, idx) => {
-          const cleanCoDesc = cleanSyllabusArtifacts(co.description || '');
-          if (!cleanCoDesc) return;
-          const modNum = idx + 1;
-          for (let h = 0; h < 13; h++) {
-            const isExtra = h >= 9;
-            const portionText = isExtra
-              ? `Module ${modNum} — Tutorial, problem solving & revision`
-              : cleanCoDesc;
-            rows.push({
-              id: `cp_${Date.now()}_${modNum}_${h}`,
-              moduleNo: `Module ${modNum}`,
-              plannedPortions: portionText,
-              plannedDates: '',
-              plannedHours: 1,
-              methodology: isExtra ? 'L, T, A, P1' : 'L, P1, P2',
-              actualDates: '',
-              actualHours: 1,
-              actualPortions: portionText
-            });
-          }
-        });
-      }
-      return rows;
+      const modTotals = {};
+      let grandPlanned = 0;
+      let grandActual = 0;
+      cp.rows.forEach(r => {
+        const mod = (r.module || 'Module 1').trim();
+        const ph = parseFloat(r.plannedHours);
+        const ah = parseFloat(r.actualHours);
+        const pVal = !isNaN(ph) ? ph : 0;
+        const aVal = !isNaN(ah) ? ah : 0;
+        modTotals[mod] = (modTotals[mod] || 0) + pVal;
+        grandPlanned += pVal;
+        grandActual += aVal;
+      });
+      Object.entries(modTotals).forEach(([mod, sum]) => {
+        const el = document.getElementById(`cp-mod-tot-${mod.replace(/\s+/g, '_')}`);
+        if (el) el.textContent = `${sum} hrs`;
+      });
+      const gpEl = document.getElementById('cp-grand-planned');
+      const gaEl = document.getElementById('cp-grand-actual');
+      if (gpEl) gpEl.textContent = `${grandPlanned} hrs`;
+      if (gaEl) gaEl.textContent = `${grandActual} hrs`;
     }
 
-    function autoGenerateCoursePlanFromSyllabus() {
+    function updateCoursePlanRow(idx, field, val) {
       const cp = ensureCoursePlanState();
-      const raw = window.__uploadedSyllabusText || state.rawSyllabusText || document.getElementById('syllabus-text-box')?.value || '';
-      const generated = parseSyllabusIntoPlanRows(raw);
-      if (!generated.length) {
-        showToast('Upload or paste syllabus in 1. Course & COs first.');
-        return;
+      const row = cp.rows[idx];
+      if (!row) return;
+      row[field] = val;
+
+      // Mirror Planned -> Actual automatically unless Actual was manually customized
+      if (field === 'plannedPortions' && !row._customActualPortions) {
+        row.actualPortions = val;
+        const actEl = document.getElementById(`cp-act-portions-${idx}`);
+        if (actEl) actEl.value = val;
+      } else if (field === 'plannedDates' && !row._customActualDates) {
+        row.actualDates = val;
+        const actEl = document.getElementById(`cp-act-dates-${idx}`);
+        if (actEl) actEl.value = val;
+      } else if (field === 'plannedHours' && !row._customActualHours) {
+        row.actualHours = val;
+        const actEl = document.getElementById(`cp-act-hours-${idx}`);
+        if (actEl) actEl.value = val;
+      } else if (field === 'actualPortions') {
+        row._customActualPortions = true;
+      } else if (field === 'actualDates') {
+        row._customActualDates = true;
+      } else if (field === 'actualHours') {
+        row._customActualHours = true;
       }
-      cp.rows = generated;
-      if (!cp.department && state.remedial?.department) cp.department = state.remedial.department;
-      if (!cp.studentBatch && state.course.batch) cp.studentBatch = state.course.batch;
+
       persistState();
-      initCoursePlanTab();
-      showToast(`Generated ${generated.length} 1-hour lesson plan rows from syllabus.`);
+      updateCoursePlanHourTotalsInPlace();
+      if (field === 'module') renderCoursePlanLessonTable();
     }
 
-    function syncActualCoveredFromAttendance() {
+    function copyActualToPlannedRow(idx) {
       const cp = ensureCoursePlanState();
-      const recordedSessions = Object.values(state.attendanceSessions || {})
-        .filter(sessionHasMarkedAttendance)
-        .sort((a, b) => `${a.date}__${a.hour}`.localeCompare(`${b.date}__${b.hour}`, undefined, { numeric: true }));
-
-      if (!recordedSessions.length) {
-        showToast('No attendance hours recorded yet in Daily Attendance.');
-        return;
-      }
-
-      if (!cp.rows.length) {
-        autoGenerateCoursePlanFromSyllabus();
-      }
-
-      const hourTokens = recordedSessions.map(s => {
-        const pNum = String(s.hour || '').replace(/hour\s*/i, 'P');
-        return {
-          date: s.date,
-          dateStr: formatDateDMY(s.date),
-          pNum,
-          topic: (s.topic || '').trim()
-        };
-      });
-
-      const formatTokenSlice = (slice) => {
-        if (!slice.length) return { dateLabel: '', hours: '', topics: '' };
-        const byDate = [];
-        slice.forEach(tok => {
-          const last = byDate[byDate.length - 1];
-          if (last && last.dateStr === tok.dateStr) {
-            if (!last.periods.includes(tok.pNum)) last.periods.push(tok.pNum);
-          } else {
-            byDate.push({ dateStr: tok.dateStr, periods: [tok.pNum] });
-          }
-        });
-        const datePart = byDate.map(d => `${d.dateStr} (${d.periods.join(', ')})`).join(', ');
-        const uniqueTopics = Array.from(new Set(slice.map(t => t.topic).filter(Boolean)));
-        return {
-          dateLabel: `${datePart} [${slice.length} hr${slice.length > 1 ? 's' : ''}]`,
-          hours: slice.length,
-          topics: uniqueTopics.join('; ')
-        };
-      };
-
-      let cursor = 0;
-      cp.rows.forEach((row, idx) => {
-        const targetHrs = Math.max(1, parseInt(row.plannedHours, 10) || 1);
-        const remainingTokens = hourTokens.length - cursor;
-        if (remainingTokens <= 0) {
-          row.actualDates = '';
-          row.actualHours = '';
-          return;
-        }
-        const takeCount = idx === cp.rows.length - 1
-          ? remainingTokens
-          : Math.min(targetHrs, remainingTokens);
-        const slice = hourTokens.slice(cursor, cursor + takeCount);
-        cursor += slice.length;
-        const formatted = formatTokenSlice(slice);
-        row.actualDates = formatted.dateLabel;
-        row.actualHours = formatted.hours;
-        if (formatted.topics) {
-          row.actualPortions = formatted.topics;
-        } else if (!row.actualPortions) {
-          row.actualPortions = row.plannedPortions || '';
-        }
-      });
-
+      const row = cp.rows[idx];
+      if (!row) return;
+      row.plannedPortions = row.actualPortions || '';
+      row.plannedDates = row.actualDates || '';
+      row.plannedHours = row.actualHours || '1';
+      row._customActualPortions = false;
+      row._customActualDates = false;
+      row._customActualHours = false;
       persistState();
       renderCoursePlanLessonTable();
-      showToast(`Synced ${recordedSessions.length} recorded attendance hour(s) into Actual Covered.`);
+      showToast(`Copied Row ${idx + 1} covered topic & date to Planned.`);
+    }
+
+    function renderCoursePlanLessonTable() {
+      const box = document.getElementById('cp-lesson-table-container');
+      if (!box) return;
+      const cp = ensureCoursePlanState();
+      if (!cp.rows.length) {
+        box.innerHTML = `<div class="p-5 text-center text-xs text-slate-500">Click <strong>Auto-Generate Plan from Syllabus</strong> or <strong>+ Add Plan Row</strong> to build your lesson plan.</div>`;
+        return;
+      }
+      let grandPlanned = 0;
+      let grandActual = 0;
+      let modPlanned = 0;
+      let modActual = 0;
+      let bodyHtml = '';
+
+      cp.rows.forEach((r, idx) => {
+        const curMod = (r.module || 'Module 1').trim();
+        const nextMod = cp.rows[idx + 1] ? (cp.rows[idx + 1].module || 'Module 1').trim() : null;
+        const ph = parseFloat(r.plannedHours);
+        const ah = parseFloat(r.actualHours);
+        const pVal = !isNaN(ph) ? ph : 0;
+        const aVal = !isNaN(ah) ? ah : 0;
+        modPlanned += pVal;
+        modActual += aVal;
+        grandPlanned += pVal;
+        grandActual += aVal;
+
+        bodyHtml += `
+          <tr class="align-top">
+            <td class="border border-slate-300 p-1.5 text-center font-bold w-9">${idx + 1}</td>
+            <td class="border border-slate-300 p-1 w-24">
+              <input type="text" value="${curMod}" onchange="updateCoursePlanRow(${idx}, 'module', this.value.trim())" class="w-full rounded border border-slate-300 px-1 py-1 text-xs font-bold text-center" />
+            </td>
+            <td class="border border-slate-300 p-1">
+              <textarea rows="3" oninput="updateCoursePlanRow(${idx}, 'plannedPortions', this.value)" class="w-full rounded border border-slate-300 p-1.5 text-xs leading-snug resize-y">${r.plannedPortions || ''}</textarea>
+            </td>
+            <td class="border border-slate-300 p-1 space-y-1 w-28">
+              <input type="text" value="${r.plannedDates || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); updateCoursePlanRow(${idx}, 'plannedDates', this.value)" onblur="normalizeShortDmyInput(this); updateCoursePlanRow(${idx}, 'plannedDates', this.value)" class="w-full rounded border border-slate-300 px-1 py-1 text-[11px] text-center" />
+              <div class="flex items-center justify-center gap-1">
+                <input type="number" min="0.5" step="0.5" value="${r.plannedHours ?? '1'}" oninput="updateCoursePlanRow(${idx}, 'plannedHours', this.value)" class="w-11 rounded border border-slate-300 px-1 py-0.5 text-xs font-bold text-center" />
+                <span class="text-[10px] text-slate-500">hrs</span>
+              </div>
+            </td>
+            <td class="border border-slate-300 p-1 text-center w-20">
+              <input type="text" value="${r.pedagogy || 'L, P1, P2'}" onchange="updateCoursePlanRow(${idx}, 'pedagogy', this.value.trim())" class="w-full rounded border border-slate-300 px-1 py-1 text-[11px] text-center font-semibold" />
+            </td>
+            <td class="border border-slate-300 p-1 space-y-1 w-28">
+              <input id="cp-act-dates-${idx}" type="text" value="${r.actualDates || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); updateCoursePlanRow(${idx}, 'actualDates', this.value)" onblur="normalizeShortDmyInput(this); updateCoursePlanRow(${idx}, 'actualDates', this.value)" class="w-full rounded border border-slate-300 px-1 py-1 text-[11px] text-center" />
+              <div class="flex items-center justify-center gap-1">
+                <input id="cp-act-hours-${idx}" type="number" min="0.5" step="0.5" value="${r.actualHours ?? '1'}" oninput="updateCoursePlanRow(${idx}, 'actualHours', this.value)" class="w-11 rounded border border-slate-300 px-1 py-0.5 text-xs font-bold text-center" />
+                <span class="text-[10px] text-slate-500">hrs</span>
+              </div>
+            </td>
+            <td class="border border-slate-300 p-1 space-y-1">
+              <textarea id="cp-act-portions-${idx}" rows="3" oninput="updateCoursePlanRow(${idx}, 'actualPortions', this.value)" class="w-full rounded border border-slate-300 p-1.5 text-xs leading-snug resize-y">${r.actualPortions || ''}</textarea>
+              <button type="button" onclick="copyActualToPlannedRow(${idx})" class="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold">← Copy to Planned</button>
+            </td>
+            <td class="border border-slate-300 p-1 text-center w-11">
+              <button type="button" onclick="state.coursePlan.rows.splice(${idx}, 1); persistState(); renderCoursePlanLessonTable();" class="px-1.5 py-1 rounded bg-rose-50 text-rose-600 text-[11px] font-bold">Del</button>
+            </td>
+          </tr>
+        `;
+
+        if (nextMod !== curMod) {
+          bodyHtml += `
+            <tr class="bg-indigo-50/70 font-extrabold text-indigo-950">
+              <td colspan="3" class="border border-slate-300 p-1.5 text-right">Total No. of Hours (${curMod}):</td>
+              <td id="cp-mod-tot-${curMod.replace(/\s+/g, '_')}" class="border border-slate-300 p-1.5 text-center">${modPlanned} hrs</td>
+              <td class="border border-slate-300 p-1.5"></td>
+              <td class="border border-slate-300 p-1.5 text-center">${modActual} hrs</td>
+              <td colspan="2" class="border border-slate-300 p-1.5"></td>
+            </tr>
+          `;
+          modPlanned = 0;
+          modActual = 0;
+        }
+      });
+
+      bodyHtml += `
+        <tr class="bg-slate-900 text-white font-extrabold">
+          <td colspan="3" class="border border-slate-300 p-2 text-right">Cumulative Total No. of Hours (All Modules):</td>
+          <td id="cp-grand-planned" class="border border-slate-300 p-2 text-center">${grandPlanned} hrs</td>
+          <td class="border border-slate-300 p-2"></td>
+          <td id="cp-grand-actual" class="border border-slate-300 p-2 text-center">${grandActual} hrs</td>
+          <td colspan="2" class="border border-slate-300 p-2"></td>
+        </tr>
+      `;
+
+      box.innerHTML = `
+        <table class="w-full border-collapse text-xs">
+          <thead>
+            <tr class="bg-slate-100">
+              <th rowspan="2" class="border border-slate-300 p-1.5 w-9">Sl.</th>
+              <th rowspan="2" class="border border-slate-300 p-1.5 w-24">Module No.</th>
+              <th colspan="2" class="border border-slate-300 p-1.5 bg-indigo-50">Planned</th>
+              <th rowspan="2" class="border border-slate-300 p-1 w-20 text-[10px] leading-tight">Teaching<br/>Method &amp;<br/>Pedagogy</th>
+              <th colspan="2" class="border border-slate-300 p-1.5 bg-emerald-50">Actual</th>
+              <th rowspan="2" class="border border-slate-300 p-1.5 w-11">Act</th>
+            </tr>
+            <tr class="bg-slate-50">
+              <th class="border border-slate-300 p-1.5">Portions to be Covered</th>
+              <th class="border border-slate-300 p-1.5 w-28">Date(s) &amp; Hrs</th>
+              <th class="border border-slate-300 p-1.5 w-28">Date(s) &amp; Hrs</th>
+              <th class="border border-slate-300 p-1.5">Portions Covered</th>
+            </tr>
+          </thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      `;
     }
 
     function addCoursePlanRow() {
       const cp = ensureCoursePlanState();
-      const lastMod = cp.rows.length ? cp.rows[cp.rows.length - 1].moduleNo : 'Module 1';
+      const lastMod = cp.rows.length ? cp.rows[cp.rows.length - 1].module : 'Module 1';
       cp.rows.push({
-        id: `cp_${Date.now()}_${cp.rows.length + 1}`,
-        moduleNo: lastMod,
+        id: `cpr_${Date.now()}_${cp.rows.length + 1}`,
+        module: lastMod || 'Module 1',
         plannedPortions: '',
         plannedDates: '',
-        plannedHours: 1,
-        methodology: 'L, P1',
+        plannedHours: '1',
+        pedagogy: 'L, P1, P2',
         actualDates: '',
-        actualHours: 1,
+        actualHours: '1',
         actualPortions: ''
       });
       persistState();
@@ -4505,154 +3677,188 @@
       cp.rows = [];
       persistState();
       renderCoursePlanLessonTable();
-      showToast('Cleared lesson plan rows.');
     }
 
-    function updateCoursePlanRow(idx, field, val) {
+    function parseSyllabusIntoPlanRows(rawText) {
       const cp = ensureCoursePlanState();
-      const row = cp.rows[idx];
-      if (!row) return;
-      const prevPlannedPortions = row.plannedPortions || '';
-      const prevPlannedDates = row.plannedDates || '';
-      const prevPlannedHours = row.plannedHours ?? 1;
+      const text = String(rawText || '').replace(/\r/g, '\n');
 
-      row[field] = (field === 'plannedHours' || field === 'actualHours')
-        ? (val === '' ? '' : (parseFloat(val) || 0))
-        : val;
+      // Extract numbered Text Books, References, and NPTEL/MOOCs if present
+      const extractNumberedBlock = (startRe, endRe) => {
+        const m = text.match(startRe);
+        if (!m) return '';
+        let slice = text.slice(m.index + m[0].length);
+        const endM = slice.match(endRe);
+        if (endM) slice = slice.slice(0, endM.index);
+        slice = slice.replace(/\s+(\d+\s*\.)/g, '\n$1').trim();
+        return slice.split('\n').map(l => l.trim()).filter(Boolean).join('\n');
+      };
 
-      // Keep Actual fields mirrored with Planned fields by default unless customized separately
-      if (field === 'plannedPortions' && (!row.actualPortions || row.actualPortions === prevPlannedPortions)) {
-        row.actualPortions = row.plannedPortions;
-        const actualPortionEl = document.getElementById(`cp-actual-portion-${idx}`);
-        if (actualPortionEl && document.activeElement !== actualPortionEl) {
-          actualPortionEl.value = row.actualPortions;
+      const tbExtracted = extractNumberedBlock(/Text\s*Books?\s*[:\-]?/i, /\n\s*(?:References?|NPTEL|Swayam|Course\s*Contents|Module\s*1|Evaluation)\b/i);
+      const refExtracted = extractNumberedBlock(/References?\s*[:\-]?/i, /\n\s*(?:NPTEL|Swayam|Online\s*Courses|Module\s*1|Evaluation|Course\s*Outcomes)\b/i);
+      const moocExtracted = extractNumberedBlock(/(?:NPTEL|Swayam|Online\s*Courses?)[^\n:]*[:\-]?/i, /\n\s*(?:Course\s*Outcomes|Module\s*1|Evaluation|Assessment)\b/i);
+      if (tbExtracted && !cp.textbooks) cp.textbooks = tbExtracted;
+      if (refExtracted && !cp.references) cp.references = refExtracted;
+      if (moocExtracted && !cp.moocLinks) cp.moocLinks = moocExtracted;
+
+      // Isolate Syllabus body and split into Module blocks
+      let sylBody = text;
+      const sylIdx = sylBody.search(/\bSyllabus\b/i);
+      if (sylIdx !== -1) sylBody = sylBody.slice(sylIdx);
+      sylBody = sylBody.split(/\n\s*(?:Text\s*Books?|References?|Course\s*Outcomes?|CO\s*[-–]\s*PO|Evaluation\s*Pattern|Mark\s*Distribution|End\s*Semester\s*Examination)\b/i)[0];
+
+      const normalized = sylBody.replace(/\s+((?:MODULE|Module|UNIT|Unit)\s*[-–:]?\s*(?:[1-6]|I|II|III|IV|V|VI)\b)/g, '\n$1');
+      const modRegex = /(?:MODULE|Module|UNIT|Unit)\s*[-–:]?\s*([1-6]|I|II|III|IV|V|VI)\b([^\n]*)\n?([\s\S]*?)(?=(?:\n(?:MODULE|Module|UNIT|Unit)\s*[-–:]?\s*(?:[1-6]|I|II|III|IV|V|VI)\b)|$)/g;
+      const romanMap = { I: '1', II: '2', III: '3', IV: '4', V: '5', VI: '6' };
+      const generatedRows = [];
+      let match;
+
+      while ((match = modRegex.exec(normalized)) !== null) {
+        const modNum = romanMap[match[1].toUpperCase()] || match[1];
+        const modLabel = `Module ${modNum}`;
+        const headerRest = (match[2] || '').trim();
+        let body = `${headerRest} ${match[3] || ''}`.trim();
+
+        // Detect prescribed hours like "(9 hrs)", "(10 Hours)", "9 Hrs"
+        const hrsMatch = body.match(/[\(\[\-–]?\s*(\d{1,2})\s*(?:hrs?|hours?)\s*[\)\]]?/i);
+        const prescribedHrs = hrsMatch ? Math.min(20, Math.max(4, parseInt(hrsMatch[1], 10))) : 9;
+        const targetHrs = prescribedHrs + 4;
+
+        body = body
+          .replace(/[\(\[]?\s*\d{1,2}\s*(?:hrs?|hours?)\s*[\)\]]?/gi, ' ')
+          .replace(/\s*[\(\[]\s*[KL][1-6]\s*[\)\]]\s*/gi, ' ')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+
+        // Split into distinct syllabus topic strings without repeating
+        const rawSegments = body
+          .split(/(?:\.\s+|\;\s+|\s+-\s+|\n+)/)
+          .map(s => s.replace(/^[\-\–•:\s]+|[\.\s]+$/g, '').trim())
+          .filter(s => s.length > 2);
+
+        const distinctTopics = [];
+        for (const seg of rawSegments) {
+          if (seg.length > 95 && seg.includes(',')) {
+            seg.split(',').map(x => x.trim()).filter(x => x.length > 2).forEach(x => distinctTopics.push(x));
+          } else {
+            distinctTopics.push(seg);
+          }
         }
-      } else if (field === 'plannedDates' && (!row.actualDates || row.actualDates === prevPlannedDates)) {
-        row.actualDates = row.plannedDates;
-        const actualDateEl = document.getElementById(`cp-actual-date-${idx}`);
-        if (actualDateEl && document.activeElement !== actualDateEl) {
-          actualDateEl.value = row.actualDates;
+
+        const totalRowsForMod = Math.max(distinctTopics.length, targetHrs);
+        const extras = ['Tutorial & Problem Solving', 'Numerical Practice & Discussion', 'Revision & Question Bank Review', 'Remedial & Concept Clarification', 'Module Assessment Discussion'];
+        for (let h = 0; h < totalRowsForMod; h++) {
+          const topicStr = distinctTopics[h] || `${modLabel} — ${extras[(h - distinctTopics.length) % extras.length]}`;
+          generatedRows.push({
+            id: `cpr_${Date.now()}_${generatedRows.length + 1}`,
+            module: modLabel,
+            plannedPortions: topicStr,
+            plannedDates: '',
+            plannedHours: '1',
+            pedagogy: h >= distinctTopics.length ? 'L, T, P1' : 'L, P1, P2',
+            actualDates: '',
+            actualHours: '1',
+            actualPortions: topicStr
+          });
         }
-      } else if (field === 'plannedHours' && (row.actualHours === '' || row.actualHours === prevPlannedHours)) {
-        row.actualHours = row.plannedHours;
       }
 
-      persistState();
-      if (field === 'moduleNo' || field === 'plannedHours' || field === 'actualHours') {
-        renderCoursePlanLessonTable();
+      if (!generatedRows.length) {
+        const cos = (state.cos && state.cos.length) ? state.cos : [{ code: 'CO1', description: 'Course Fundamentals' }];
+        cos.forEach((c, i) => {
+          const cleanDesc = String(c.description || '').split(/\*?\s*Cognitive\s*Knowledge\s*Level|Remember\s*,\s*Understand/i)[0].trim();
+          generatedRows.push({
+            id: `cpr_${Date.now()}_${i + 1}`,
+            module: `Module ${i + 1}`,
+            plannedPortions: cleanDesc,
+            plannedDates: '',
+            plannedHours: '1',
+            pedagogy: 'L, P1, P2',
+            actualDates: '',
+            actualHours: '1',
+            actualPortions: cleanDesc
+          });
+        });
       }
+      return generatedRows;
     }
 
-    function getModuleHourSubtotals(rows) {
-      const order = [];
-      const map = {};
-      rows.forEach(r => {
-        const mod = (r.moduleNo || 'Module 1').trim();
-        if (!map[mod]) {
-          map[mod] = { planned: 0, actual: 0 };
-          order.push(mod);
-        }
-        map[mod].planned += parseFloat(r.plannedHours) || 0;
-        map[mod].actual += parseFloat(r.actualHours) || 0;
-      });
-      return { order, map };
-    }
-
-    function renderCoursePlanLessonTable() {
-      const cp = ensureCoursePlanState();
-      const box = document.getElementById('cp-lesson-table-container');
-      if (!box) return;
-      if (!cp.rows.length) {
-        box.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">Click <strong>Auto-Generate Plan from Syllabus</strong> or <strong>+ Add Plan Row</strong> to build the Hour-Wise Lesson Plan.</div>`;
+    function autoGenerateCoursePlanFromSyllabus() {
+      const raw = document.getElementById('syllabus-text-box')?.value || window.__uploadedSyllabusText || state.rawSyllabusText || '';
+      if (!raw.trim() && (!state.cos || !state.cos.length)) {
+        showToast('Upload or paste syllabus text in 1. Course & COs first.');
         return;
       }
-      const { order, map } = getModuleHourSubtotals(cp.rows);
-      const totalPlanned = order.reduce((s, m) => s + map[m].planned, 0);
-      const totalActual = order.reduce((s, m) => s + map[m].actual, 0);
+      const cp = ensureCoursePlanState();
+      cp.rows = parseSyllabusIntoPlanRows(raw);
+      persistState();
+      initCoursePlanTab();
+      showToast(`Generated ${cp.rows.length} hour-wise Course Plan rows.`);
+    }
 
-      let bodyHtml = '';
-      cp.rows.forEach((r, idx) => {
-        const curMod = (r.moduleNo || 'Module 1').trim();
-        const nextMod = cp.rows[idx + 1] ? (cp.rows[idx + 1].moduleNo || 'Module 1').trim() : null;
-        bodyHtml += `
-          <tr>
-            <td class="border border-slate-300 p-1 text-center font-bold">${idx + 1}</td>
-            <td class="border border-slate-300 p-1 min-w-[96px]">
-              <input type="text" value="${r.moduleNo || ''}" onchange="updateCoursePlanRow(${idx}, 'moduleNo', this.value)" class="w-full min-w-[84px] rounded border border-slate-300 px-1.5 py-1 text-xs font-bold text-center" />
-            </td>
-            <td class="border border-slate-300 p-1">
-              <textarea rows="2" oninput="updateCoursePlanRow(${idx}, 'plannedPortions', this.value)" class="w-full rounded border border-slate-300 p-1 text-xs">${r.plannedPortions || ''}</textarea>
-            </td>
-            <td class="border border-slate-300 p-1">
-              <input type="text" value="${r.plannedDates || ''}" placeholder="DD/MM/YYYY (P1)" oninput="autoFormatDmyInput(this); updateCoursePlanRow(${idx}, 'plannedDates', this.value)" class="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px]" />
-            </td>
-            <td class="border border-slate-300 p-1 text-center">
-              <input type="number" min="0" step="1" value="${r.plannedHours ?? 1}" onchange="updateCoursePlanRow(${idx}, 'plannedHours', this.value)" class="w-12 rounded border border-slate-300 px-1 py-1 text-xs font-bold text-center" />
-            </td>
-            <td class="border border-slate-300 p-1">
-              <input type="text" value="${r.methodology || ''}" placeholder="L, T, P1" oninput="updateCoursePlanRow(${idx}, 'methodology', this.value)" class="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px] text-center" />
-            </td>
-            <td class="border border-slate-300 p-1 bg-emerald-50/30">
-              <input id="cp-actual-date-${idx}" type="text" value="${r.actualDates || ''}" placeholder="DD/MM/YYYY or Attendance" oninput="autoFormatDmyInput(this); updateCoursePlanRow(${idx}, 'actualDates', this.value)" class="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]" />
-            </td>
-            <td class="border border-slate-300 p-1 text-center bg-emerald-50/30">
-              <input type="number" min="0" step="1" value="${r.actualHours ?? r.plannedHours ?? 1}" onchange="updateCoursePlanRow(${idx}, 'actualHours', this.value)" class="w-12 rounded border border-slate-300 bg-white px-1 py-1 text-xs font-bold text-center" />
-            </td>
-            <td class="border border-slate-300 p-1 bg-emerald-50/30">
-              <textarea id="cp-actual-portion-${idx}" rows="2" placeholder="Actual portions covered..." oninput="updateCoursePlanRow(${idx}, 'actualPortions', this.value)" class="w-full rounded border border-slate-300 bg-white p-1 text-xs">${r.actualPortions || ''}</textarea>
-            </td>
-            <td class="border border-slate-300 p-1 text-center">
-              <button type="button" onclick="state.coursePlan.rows.splice(${idx}, 1); persistState(); renderCoursePlanLessonTable();" class="px-1.5 py-1 rounded bg-rose-50 text-rose-600 text-[11px] font-bold">x</button>
-            </td>
-          </tr>
-        `;
-        if (curMod && curMod !== nextMod) {
-          bodyHtml += `
-            <tr class="bg-indigo-50/80 font-extrabold text-indigo-950">
-              <td colspan="4" class="border border-slate-300 p-1.5 text-right">Total No. of Hours (${curMod}):</td>
-              <td class="border border-slate-300 p-1.5 text-center">${map[curMod].planned} hrs</td>
-              <td class="border border-slate-300 p-1.5"></td>
-              <td class="border border-slate-300 p-1.5 text-right">Actual (${curMod}):</td>
-              <td class="border border-slate-300 p-1.5 text-center">${map[curMod].actual ? `${map[curMod].actual} hrs` : '-'}</td>
-              <td colspan="2" class="border border-slate-300 p-1.5"></td>
-            </tr>
-          `;
+    function syncActualCoveredFromAttendance() {
+      const cp = ensureCoursePlanState();
+      if (!cp.rows.length) {
+        showToast('Generate or add Course Plan rows first.');
+        return;
+      }
+      const sessions = Object.values(state.attendanceSessions || {})
+        .filter(sessionHasMarkedAttendance)
+        .sort((a, b) => `${a.date}__${a.hour}`.localeCompare(`${b.date}__${b.hour}`, undefined, { numeric: true }));
+      if (!sessions.length) {
+        showToast('No recorded attendance hours found yet.');
+        return;
+      }
+      let cursor = 0;
+      cp.rows.forEach(row => {
+        const needed = Math.max(1, Math.round(parseFloat(row.plannedHours) || 1));
+        const slice = sessions.slice(cursor, cursor + needed);
+        cursor += needed;
+        if (!slice.length) return;
+        const uniqueDates = Array.from(new Set(slice.map(s => formatDateDMY(s.date))));
+        row.actualDates = uniqueDates.join(', ');
+        row.actualHours = String(slice.length);
+        row._customActualDates = true;
+        row._customActualHours = true;
+        const topics = Array.from(new Set(slice.map(s => (s.topic || '').trim()).filter(Boolean)));
+        if (topics.length) {
+          row.actualPortions = topics.join('; ');
+          row._customActualPortions = true;
         }
       });
+      persistState();
+      renderCoursePlanLessonTable();
+      showToast(`Synced ${Math.min(cursor, sessions.length)} recorded hour(s) from Attendance.`);
+    }
 
-      box.innerHTML = `
-        <table class="w-full border-collapse text-xs">
-          <thead>
-            <tr class="bg-slate-50">
-              <th rowspan="2" class="border border-slate-300 p-1.5 w-10">Sl.<br/>No.</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 min-w-[96px]">Module No.</th>
-              <th colspan="3" class="border border-slate-300 p-1.5 bg-indigo-50/70">Planned</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 w-28">Teaching Methodology &amp; Pedagogy</th>
-              <th colspan="3" class="border border-slate-300 p-1.5 bg-emerald-50/70">Actual Covered</th>
-              <th rowspan="2" class="border border-slate-300 p-1.5 w-10">Del</th>
-            </tr>
-            <tr class="bg-slate-50">
-              <th class="border border-slate-300 p-1.5 min-w-[200px]">Portions to be Covered</th>
-              <th class="border border-slate-300 p-1.5 min-w-[130px]">Date(s) &amp; Period</th>
-              <th class="border border-slate-300 p-1.5 w-14">Hrs</th>
-              <th class="border border-slate-300 p-1.5 min-w-[140px]">Date(s) of Coverage</th>
-              <th class="border border-slate-300 p-1.5 w-14">Hrs</th>
-              <th class="border border-slate-300 p-1.5 min-w-[200px]">Portions Covered</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${bodyHtml}
-            <tr class="bg-slate-200 font-extrabold text-slate-900">
-              <td colspan="4" class="border border-slate-300 p-2 text-right">Cumulative Total No. of Hours (All Modules):</td>
-              <td class="border border-slate-300 p-2 text-center">${totalPlanned} hrs</td>
-              <td class="border border-slate-300 p-2"></td>
-              <td class="border border-slate-300 p-2 text-right">Cumulative Actual:</td>
-              <td class="border border-slate-300 p-2 text-center">${totalActual || 0} hrs</td>
-              <td colspan="2" class="border border-slate-300 p-2"></td>
-            </tr>
-          </tbody>
-        </table>
-      `;
+    function renderCoursePlanExtras() {
+      const cp = ensureCoursePlanState();
+      const varBox = document.getElementById('cp-variations-list');
+      if (varBox) {
+        varBox.innerHTML = cp.variations.map((v, idx) => `
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-white p-2 rounded-lg border border-slate-200">
+            <input type="text" value="${v.planned || ''}" placeholder="Topics Planned & Date" onchange="state.coursePlan.variations[${idx}].planned = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
+            <input type="text" value="${v.actual || ''}" placeholder="Actual Topics & Date" onchange="state.coursePlan.variations[${idx}].actual = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
+            <div class="flex gap-1">
+              <input type="text" value="${v.comments || ''}" placeholder="Comments" onchange="state.coursePlan.variations[${idx}].comments = this.value; persistState();" class="flex-1 rounded border border-slate-300 px-2 py-1 text-xs" />
+              <button type="button" onclick="state.coursePlan.variations.splice(${idx}, 1); persistState(); renderCoursePlanExtras();" class="px-2 rounded bg-rose-50 text-rose-600 font-bold">×</button>
+            </div>
+          </div>
+        `).join('');
+      }
+      const beyBox = document.getElementById('cp-beyond-list');
+      if (beyBox) {
+        beyBox.innerHTML = cp.beyondSyllabus.map((b, idx) => `
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-white p-2 rounded-lg border border-slate-200">
+            <input type="text" value="${b.topic || ''}" placeholder="Topic Beyond Syllabus" onchange="state.coursePlan.beyondSyllabus[${idx}].topic = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
+            <input type="text" value="${b.action || ''}" placeholder="Remedial Action / Solution" onchange="state.coursePlan.beyondSyllabus[${idx}].action = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
+            <div class="flex gap-1">
+              <input type="text" value="${b.date || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); state.coursePlan.beyondSyllabus[${idx}].date = this.value; persistState();" onblur="normalizeShortDmyInput(this); state.coursePlan.beyondSyllabus[${idx}].date = this.value; persistState();" class="flex-1 rounded border border-slate-300 px-2 py-1 text-xs" />
+              <button type="button" onclick="state.coursePlan.beyondSyllabus.splice(${idx}, 1); persistState(); renderCoursePlanExtras();" class="px-2 rounded bg-rose-50 text-rose-600 font-bold">×</button>
+            </div>
+          </div>
+        `).join('');
+      }
     }
 
     function addCoursePlanVariation() {
@@ -4669,136 +3875,112 @@
       renderCoursePlanExtras();
     }
 
-    function renderCoursePlanExtras() {
-      const cp = ensureCoursePlanState();
-      const vBox = document.getElementById('cp-variations-list');
-      if (vBox) {
-        vBox.innerHTML = cp.variations.map((v, idx) => `
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-white p-2 rounded-lg border border-slate-200">
-            <input type="text" value="${v.planned || ''}" placeholder="Topics Planned & Date" oninput="state.coursePlan.variations[${idx}].planned = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
-            <input type="text" value="${v.actual || ''}" placeholder="Actual Covered & Date" oninput="state.coursePlan.variations[${idx}].actual = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
-            <div class="flex gap-1">
-              <input type="text" value="${v.comments || ''}" placeholder="Comments" oninput="state.coursePlan.variations[${idx}].comments = this.value; persistState();" class="flex-1 rounded border border-slate-300 px-2 py-1 text-xs" />
-              <button type="button" onclick="state.coursePlan.variations.splice(${idx}, 1); persistState(); renderCoursePlanExtras();" class="px-2 rounded bg-rose-50 text-rose-600 text-xs font-bold">x</button>
-            </div>
-          </div>
-        `).join('');
-      }
-      const bBox = document.getElementById('cp-beyond-list');
-      if (bBox) {
-        bBox.innerHTML = cp.beyondSyllabus.map((b, idx) => `
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-white p-2 rounded-lg border border-slate-200">
-            <input type="text" value="${b.topic || ''}" placeholder="Topic" oninput="state.coursePlan.beyondSyllabus[${idx}].topic = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
-            <input type="text" value="${b.action || ''}" placeholder="Remedial action / solution" oninput="state.coursePlan.beyondSyllabus[${idx}].action = this.value; persistState();" class="rounded border border-slate-300 px-2 py-1 text-xs" />
-            <div class="flex gap-1">
-              <input type="text" value="${b.date || ''}" placeholder="DD/MM/YYYY" oninput="autoFormatDmyInput(this); state.coursePlan.beyondSyllabus[${idx}].date = this.value; persistState();" class="flex-1 rounded border border-slate-300 px-2 py-1 text-xs" />
-              <button type="button" onclick="state.coursePlan.beyondSyllabus.splice(${idx}, 1); persistState(); renderCoursePlanExtras();" class="px-2 rounded bg-rose-50 text-rose-600 text-xs font-bold">x</button>
-            </div>
-          </div>
-        `).join('');
-      }
+    function formatMultilineHtml(txt) {
+      return String(txt || '-').split('\n').map(l => l.trim()).filter(Boolean).join('<br/>') || '-';
     }
 
-    function buildCoursePlanLessonRowsForOutput(rows) {
-      const { map } = getModuleHourSubtotals(rows);
-      const out = [];
-      let totalPlanned = 0;
-      let totalActual = 0;
-      rows.forEach((r, idx) => {
-        const pH = parseFloat(r.plannedHours) || 0;
-        const aH = parseFloat(r.actualHours) || 0;
-        totalPlanned += pH;
-        totalActual += aH;
-        const plannedDateCell = [r.plannedDates, pH ? `[${pH} hrs]` : ''].filter(Boolean).join(' ');
-        const actualDateCell = r.actualDates && String(r.actualDates).includes('[')
-          ? r.actualDates
-          : [r.actualDates, aH ? `[${aH} hrs]` : ''].filter(Boolean).join(' ');
-        out.push({
-          type: 'item',
-          sl: idx + 1,
-          mod: r.moduleNo || '',
-          plannedPortions: r.plannedPortions || '',
-          plannedDateCell,
-          methodology: r.methodology || '',
-          actualDateCell,
-          actualPortions: r.actualPortions || ''
-        });
-        const nextMod = rows[idx + 1] ? (rows[idx + 1].moduleNo || '').trim() : null;
-        const curMod = (r.moduleNo || '').trim();
-        if (curMod && curMod !== nextMod) {
-          out.push({
-            type: 'modTotal',
-            label: `Total No. of Hours (${curMod}):`,
-            plannedHrs: `${map[curMod].planned} hrs`,
-            actualHrs: map[curMod].actual ? `${map[curMod].actual} hrs` : ''
-          });
-        }
-      });
-      out.push({
-        type: 'subTotal',
-        label: 'Sub Total No. of Hours:',
-        plannedHrs: `${totalPlanned} hrs`,
-        actualHrs: totalActual ? `${totalActual} hrs` : ''
-      });
-      return out;
+    function formatDateAndHourCompact(datesStr, hrsVal) {
+      const hrNum = parseFloat(hrsVal);
+      const hrText = !isNaN(hrNum) && hrNum > 0 ? `[${hrNum} hr]` : '';
+      const cleanDates = String(datesStr || '').trim();
+      if (cleanDates && hrText) return `${cleanDates} ${hrText}`;
+      return cleanDates || hrText;
     }
 
     function buildCoursePlanSheetHtml() {
       const cp = ensureCoursePlanState();
-      const cos = state.cos.length ? state.cos : [{ code: 'CO1', description: '', level: 'K2' }];
-      const { poAvgs, psoAvgs } = computeMappingAverages();
-      const poKeys = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
       const logoHtml = state.logoDataUrl
         ? `<div style="text-align:center;margin-bottom:4px;"><img src="${state.logoDataUrl}" alt="College Logo" style="width:100%;max-height:95px;object-fit:contain;display:block;margin:0 auto;" /></div>`
         : '';
-      const courseFull = [state.course.code, state.course.name].filter(Boolean).join(' – ') || '-';
-      const planRows = buildCoursePlanLessonRowsForOutput(cp.rows);
-      const cpFormNoHtml = (cp.formNo || '').trim()
-        ? `<div style="text-align:right;font-size:10.5px;font-weight:700;margin-bottom:2px;">${cp.formNo.trim()}</div>`
+      const formNoLine = (cp.formNo || '').trim()
+        ? `<div style="text-align:right;font-size:10.5px;font-weight:700;">${cp.formNo.trim()}</div>`
         : '';
+      const { poAvg, psoAvg } = getCoPoAverages();
+      const pos = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
+      const levelNames = { K1: 'Remember (K1)', K2: 'Understand (K2)', K3: 'Apply (K3)', K4: 'Analyse (K4)', K5: 'Evaluate (K5)', K6: 'Create (K6)' };
+
+      let grandP = 0, grandA = 0, modP = 0, modA = 0;
+      let lessonRowsHtml = '';
+      cp.rows.forEach((r, idx) => {
+        const curMod = (r.module || 'Module 1').trim();
+        const nextMod = cp.rows[idx + 1] ? (cp.rows[idx + 1].module || 'Module 1').trim() : null;
+        const pv = parseFloat(r.plannedHours) || 0;
+        const av = parseFloat(r.actualHours) || 0;
+        modP += pv; modA += av; grandP += pv; grandA += av;
+        lessonRowsHtml += `
+          <tr>
+            <td style="border:1px solid #000;padding:4px;text-align:center;">${idx + 1}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:center;white-space:nowrap;">${curMod}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:justify;overflow-wrap:anywhere;word-break:break-word;">${r.plannedPortions || ''}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:center;overflow-wrap:anywhere;word-break:break-word;">${formatDateAndHourCompact(r.plannedDates, pv)}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:center;overflow-wrap:anywhere;word-break:break-word;">${r.pedagogy || ''}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:center;overflow-wrap:anywhere;word-break:break-word;">${formatDateAndHourCompact(r.actualDates, av)}</td>
+            <td style="border:1px solid #000;padding:4px;text-align:justify;overflow-wrap:anywhere;word-break:break-word;">${r.actualPortions || ''}</td>
+          </tr>
+        `;
+        if (nextMod !== curMod) {
+          lessonRowsHtml += `
+            <tr style="font-weight:700;">
+              <td colspan="3" style="border:1px solid #000;padding:4px;text-align:right;">Total No. of Hours (${curMod}):</td>
+              <td style="border:1px solid #000;padding:4px;text-align:center;">${modP} hr</td>
+              <td style="border:1px solid #000;padding:4px;"></td>
+              <td style="border:1px solid #000;padding:4px;text-align:center;">${modA} hr</td>
+              <td style="border:1px solid #000;padding:4px;"></td>
+            </tr>
+          `;
+          modP = 0; modA = 0;
+        }
+      });
+      lessonRowsHtml += `
+        <tr style="font-weight:800;">
+          <td colspan="3" style="border:1px solid #000;padding:4px;text-align:right;">Sub Total No. of Hours:</td>
+          <td style="border:1px solid #000;padding:4px;text-align:center;">${grandP} hr</td>
+          <td style="border:1px solid #000;padding:4px;"></td>
+          <td style="border:1px solid #000;padding:4px;text-align:center;">${grandA} hr</td>
+          <td style="border:1px solid #000;padding:4px;"></td>
+        </tr>
+      `;
 
       return `
         ${logoHtml}
-        ${cpFormNoHtml}
-        <div style="text-align:center;line-height:1.45;margin-bottom:6px;">
-          <div style="font-size:15px;font-weight:800;">Course Information Sheet &amp; Hour Wise Lesson Plan</div>
-          ${cp.department ? `<div style="font-size:13px;font-weight:700;">${cp.department}</div>` : ''}
-        </div>
-        <table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-bottom:8px;background:#fff;">
+        ${formNoLine}
+        <div style="text-align:center;font-weight:800;font-size:14px;margin:4px 0;">Course Information Sheet &amp; Hour Wise Lesson Plan</div>
+        ${cp.department ? `<div style="text-align:center;font-weight:700;font-size:12px;margin-bottom:6px;">Department of ${cp.department}</div>` : ''}
+        <table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-bottom:8px;">
           <tr>
-            <td colspan="2" style="border:1px solid #000;padding:4px;"><strong>Name of the Faculty:</strong> ${state.course.faculty || '-'}</td>
-            <td colspan="3" style="border:1px solid #000;padding:4px;"><strong>Designation:</strong> ${state.course.designation || '-'}</td>
+            <td style="border:1px solid #000;padding:4px;"><strong>Name of the Faculty:</strong> ${state.course.faculty || '-'}</td>
+            <td colspan="4" style="border:1px solid #000;padding:4px;"><strong>Designation:</strong> ${state.course.designation || '-'}</td>
             <td colspan="2" style="border:1px solid #000;padding:4px;"><strong>Department:</strong> ${cp.department || '-'}</td>
           </tr>
           <tr>
-            <td colspan="2" style="border:1px solid #000;padding:4px;"><strong>Student Batch:</strong> ${cp.studentBatch || state.course.batch || '-'}</td>
-            <td colspan="3" style="border:1px solid #000;padding:4px;"><strong>Academic Year:</strong> ${state.course.ay || '-'}</td>
+            <td style="border:1px solid #000;padding:4px;"><strong>Student Batch:</strong> ${cp.studentBatch || state.course.batch || '-'}</td>
+            <td colspan="4" style="border:1px solid #000;padding:4px;"><strong>Academic Year:</strong> ${state.course.ay || '-'}</td>
             <td colspan="2" style="border:1px solid #000;padding:4px;"><strong>Semester:</strong> ${state.course.sem || '-'}</td>
           </tr>
           <tr>
-            <td rowspan="2" style="border:1px solid #000;padding:4px;"><strong>Course Code &amp; Name:</strong> ${courseFull}</td>
-            <th style="border:1px solid #000;padding:4px;">Category</th>
-            <th style="border:1px solid #000;padding:4px;">L</th>
-            <th style="border:1px solid #000;padding:4px;">T</th>
-            <th style="border:1px solid #000;padding:4px;">P</th>
-            <th style="border:1px solid #000;padding:4px;">Credits</th>
-            <th style="border:1px solid #000;padding:4px;">YEAR OF INTRODUCTION</th>
+            <td rowspan="2" style="border:1px solid #000;padding:4px;"><strong>Course Code &amp; Name:</strong> ${[state.course.code, state.course.name].filter(Boolean).join(' – ')}</td>
+            <th style="border:1px solid #000;padding:3px;">Category</th>
+            <th style="border:1px solid #000;padding:3px;">L</th>
+            <th style="border:1px solid #000;padding:3px;">T</th>
+            <th style="border:1px solid #000;padding:3px;">P</th>
+            <th style="border:1px solid #000;padding:3px;">Credits</th>
+            <th style="border:1px solid #000;padding:3px;">YEAR OF INTRODUCTION</th>
           </tr>
           <tr>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.category || '-'}</td>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.l || '-'}</td>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.t || '-'}</td>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.p || '-'}</td>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.credits || '-'}</td>
-            <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.introYear || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.category || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.l || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.t || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.p || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.credits || '-'}</td>
+            <td style="border:1px solid #000;padding:3px;text-align:center;">${cp.introYear || '-'}</td>
           </tr>
           <tr>
             <td colspan="7" style="border:1px solid #000;padding:4px;"><strong>Prerequisite:</strong> ${cp.prerequisite || 'None'}</td>
           </tr>
         </table>
 
-        <div style="font-size:12px;font-weight:800;margin:6px 0 4px;">Course Outcomes and Target</div>
-        <table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-bottom:4px;background:#fff;">
+        <div style="font-weight:800;font-size:11.5px;margin:6px 0 3px;">Course Outcomes and Target</div>
+        <table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-bottom:6px;">
           <thead>
             <tr>
               <th style="border:1px solid #000;padding:4px;width:54px;">COs</th>
@@ -4808,643 +3990,284 @@
             </tr>
           </thead>
           <tbody>
-            ${cos.map(c => `
+            ${state.cos.map(c => `
               <tr>
                 <td style="border:1px solid #000;padding:4px;text-align:center;font-weight:700;">${c.code}</td>
-                <td style="border:1px solid #000;padding:4px;text-align:justify;">${c.description || '-'}</td>
-                <td style="border:1px solid #000;padding:4px;text-align:center;">${c.level || 'K2'}</td>
+                <td style="border:1px solid #000;padding:4px;">${c.description}</td>
+                <td style="border:1px solid #000;padding:4px;text-align:center;">${levelNames[c.level] || c.level || 'Apply (K3)'}</td>
                 <td style="border:1px solid #000;padding:4px;text-align:center;">${cp.coTargets[c.code] || '50%'}</td>
               </tr>
             `).join('')}
           </tbody>
         </table>
-        <div style="font-size:9.5px;margin-bottom:8px;">* Cognitive Knowledge Level: Remember, Understand, Apply, Analyse, Evaluate, and Create</div>
 
-        <div style="font-size:12px;font-weight:800;margin:6px 0 4px;">Proposed mapping of course outcomes with program outcomes</div>
-        <table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:6px;background:#fff;">
+        <div style="font-weight:800;font-size:11.5px;margin:6px 0 3px;">Proposed Mapping of Course Outcomes with Program Outcomes &amp; PSOs</div>
+        <table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:8px;">
           <thead>
             <tr>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;">COs</th>
-              <th colspan="12" style="border:1px solid #000;padding:3px;">Program Outcome</th>
-            </tr>
-            <tr>
-              ${poKeys.map(k => `<th style="border:1px solid #000;padding:3px;">${k}</th>`).join('')}
-            </tr>
-          </thead>
-          <tbody>
-            ${cos.map(c => {
-              const pRow = cp.poMap[c.code] || {};
-              return `<tr><td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${c.code}</td>${poKeys.map(k => `<td style="border:1px solid #000;padding:3px;text-align:center;">${pRow[k] || ''}</td>`).join('')}</tr>`;
-            }).join('')}
-            <tr>
-              <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">AVG</td>
-              ${poKeys.map(k => `<td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${poAvgs[k] || ''}</td>`).join('')}
-            </tr>
-            <tr>
-              <td colspan="4" style="border:1px solid #000;padding:3px;text-align:center;">1: Low</td>
-              <td colspan="4" style="border:1px solid #000;padding:3px;text-align:center;">2: Moderate</td>
-              <td colspan="5" style="border:1px solid #000;padding:3px;text-align:center;">3: High</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:8px;background:#fff;">
-          <thead>
-            <tr><th colspan="4" style="border:1px solid #000;padding:3px;">Abstract POs defined by National Board of Accreditation</th></tr>
-            <tr>
-              <th style="border:1px solid #000;padding:3px;width:48px;">PO#</th>
-              <th style="border:1px solid #000;padding:3px;">Broad PO</th>
-              <th style="border:1px solid #000;padding:3px;width:48px;">PO#</th>
-              <th style="border:1px solid #000;padding:3px;">Broad PO</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${NBA_PO_DEFINITIONS.map(r => `
-              <tr>
-                <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${r[0]}</td>
-                <td style="border:1px solid #000;padding:3px;">${r[1]}</td>
-                <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${r[2]}</td>
-                <td style="border:1px solid #000;padding:3px;">${r[3]}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-
-        <div style="font-size:12px;font-weight:800;margin:6px 0 4px;">Proposed mapping of course outcomes with Program Specific Outcomes</div>
-        <table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:6px;background:#fff;">
-          <thead>
-            <tr>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;width:64px;">CO’s</th>
-              <th colspan="2" style="border:1px solid #000;padding:3px;">Program Specific Outcomes</th>
-            </tr>
-            <tr>
+              <th style="border:1px solid #000;padding:3px;">COs</th>
+              ${pos.map(p => `<th style="border:1px solid #000;padding:3px;">${p}</th>`).join('')}
               <th style="border:1px solid #000;padding:3px;">PSO-1</th>
               <th style="border:1px solid #000;padding:3px;">PSO-2</th>
             </tr>
           </thead>
           <tbody>
-            ${cos.map(c => {
-              const sRow = cp.psoMap[c.code] || {};
-              return `<tr><td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${c.code}</td><td style="border:1px solid #000;padding:3px;text-align:center;">${sRow['PSO-1'] || ''}</td><td style="border:1px solid #000;padding:3px;text-align:center;">${sRow['PSO-2'] || ''}</td></tr>`;
-            }).join('')}
-            <tr>
-              <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">AVG</td>
-              <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${psoAvgs['PSO-1'] || ''}</td>
-              <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${psoAvgs['PSO-2'] || ''}</td>
-            </tr>
-          </tbody>
-        </table>
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:10px;background:#fff;">
-          <thead><tr><th colspan="2" style="border:1px solid #000;padding:3px;">PSOs defined by department</th></tr></thead>
-          <tbody>
-            <tr><td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;width:64px;">PSO-1</td><td style="border:1px solid #000;padding:3px;">${cp.pso1Def || '-'}</td></tr>
-            <tr><td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">PSO-2</td><td style="border:1px solid #000;padding:3px;">${cp.pso2Def || '-'}</td></tr>
-          </tbody>
-        </table>
-
-        <div style="font-size:12.5px;font-weight:800;margin:8px 0 4px;">Hour-wise Lesson Plan and Actual Delivery</div>
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:8px;background:#fff;">
-          <thead>
-            <tr>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;width:36px;">Sl. No.</th>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;width:58px;">Module No.</th>
-              <th colspan="2" style="border:1px solid #000;padding:3px;">Planned</th>
-              <th rowspan="2" style="border:1px solid #000;padding:3px;width:72px;">Teaching Methodology &amp; Pedagogy Used</th>
-              <th colspan="2" style="border:1px solid #000;padding:3px;">Actual</th>
-            </tr>
-            <tr>
-              <th style="border:1px solid #000;padding:3px;">Portions to be Covered</th>
-              <th style="border:1px solid #000;padding:3px;width:110px;">Date(s) of Coverage &amp; No. of Hours</th>
-              <th style="border:1px solid #000;padding:3px;width:110px;">Date(s) of Coverage &amp; No. of Hours</th>
-              <th style="border:1px solid #000;padding:3px;">Portions Covered</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${planRows.map(r => {
-              if (r.type === 'item') {
-                return `
-                  <tr>
-                    <td style="border:1px solid #000;padding:3px;text-align:center;">${r.sl}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:center;">${r.mod}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:justify;">${r.plannedPortions}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:center;">${r.plannedDateCell}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:center;">${r.methodology}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:center;">${r.actualDateCell}</td>
-                    <td style="border:1px solid #000;padding:3px;text-align:justify;">${r.actualPortions}</td>
-                  </tr>
-                `;
-              }
-              return `
-                <tr style="font-weight:700;">
-                  <td colspan="3" style="border:1px solid #000;padding:3px;text-align:right;">${r.label}</td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${r.plannedHrs}</td>
-                  <td style="border:1px solid #000;padding:3px;"></td>
-                  <td style="border:1px solid #000;padding:3px;text-align:center;">${r.actualHrs}</td>
-                  <td style="border:1px solid #000;padding:3px;"></td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-
-        <div style="font-size:10.5px;font-weight:700;margin:6px 0 3px;">If there are any variations in the planned classes, please provide the relevant details.</div>
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:8px;background:#fff;">
-          <thead>
-            <tr>
-              <th style="border:1px solid #000;padding:3px;width:44px;">Sl No.</th>
-              <th style="border:1px solid #000;padding:3px;">Topics Planned and Date</th>
-              <th style="border:1px solid #000;padding:3px;">Actual Topics covered and Date</th>
-              <th style="border:1px solid #000;padding:3px;">Comments</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${cp.variations.map((v, i) => `
+            ${state.cos.map(c => `
               <tr>
-                <td style="border:1px solid #000;padding:3px;text-align:center;">${i + 1}</td>
-                <td style="border:1px solid #000;padding:3px;">${v.planned || '&nbsp;'}</td>
-                <td style="border:1px solid #000;padding:3px;">${v.actual || '&nbsp;'}</td>
-                <td style="border:1px solid #000;padding:3px;">${v.comments || '&nbsp;'}</td>
+                <td style="border:1px solid #000;padding:3px;text-align:center;font-weight:700;">${c.code}</td>
+                ${pos.map(p => `<td style="border:1px solid #000;padding:3px;text-align:center;">${(cp.poMap[c.code] || {})[p] || ''}</td>`).join('')}
+                <td style="border:1px solid #000;padding:3px;text-align:center;">${(cp.psoMap[c.code] || {}).PSO1 || ''}</td>
+                <td style="border:1px solid #000;padding:3px;text-align:center;">${(cp.psoMap[c.code] || {}).PSO2 || ''}</td>
               </tr>
             `).join('')}
+            <tr style="font-weight:700;">
+              <td style="border:1px solid #000;padding:3px;text-align:center;">AVG</td>
+              ${pos.map(p => `<td style="border:1px solid #000;padding:3px;text-align:center;">${poAvg[p] || ''}</td>`).join('')}
+              <td style="border:1px solid #000;padding:3px;text-align:center;">${psoAvg.PSO1 || ''}</td>
+              <td style="border:1px solid #000;padding:3px;text-align:center;">${psoAvg.PSO2 || ''}</td>
+            </tr>
           </tbody>
         </table>
 
-        <div style="font-size:10px;line-height:1.45;margin-bottom:8px;">
+        <div style="font-weight:800;font-size:11.5px;margin:6px 0 3px;">Hour-wise Lesson Plan and Actual Delivery</div>
+        <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:10px;margin-bottom:8px;">
+          <colgroup>
+            <col style="width:26px;" />
+            <col style="width:56px;" />
+            <col style="width:calc((100% - 304px) / 2);" />
+            <col style="width:82px;" />
+            <col style="width:58px;" />
+            <col style="width:82px;" />
+            <col style="width:calc((100% - 304px) / 2);" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th rowspan="2" style="border:1px solid #000;padding:4px;">Sl.<br/>No.</th>
+              <th rowspan="2" style="border:1px solid #000;padding:4px;">Module<br/>No.</th>
+              <th colspan="2" style="border:1px solid #000;padding:4px;">Planned</th>
+              <th rowspan="2" style="border:1px solid #000;padding:3px;font-size:9px;line-height:1.2;">Teaching Method &amp; Pedagogy</th>
+              <th colspan="2" style="border:1px solid #000;padding:4px;">Actual</th>
+            </tr>
+            <tr>
+              <th style="border:1px solid #000;padding:4px;">Portions to be Covered</th>
+              <th style="border:1px solid #000;padding:4px;">Date(s) &amp; Hr</th>
+              <th style="border:1px solid #000;padding:4px;">Date(s) &amp; Hr</th>
+              <th style="border:1px solid #000;padding:4px;">Portions Covered</th>
+            </tr>
+          </thead>
+          <tbody>${lessonRowsHtml}</tbody>
+        </table>
+
+        <div style="font-size:10px;line-height:1.5;margin-bottom:8px;">
           <div><strong>Teaching Methodology:</strong> L-Lecture, A-Assignment, S-Seminar, T-Tutorial</div>
           <div><strong>Pedagogy tools used:</strong> P1 – Chalk and Board; P2 – Power-point Presentation; P3 – Flipped Classroom; P4 – AI tools-based teaching.</div>
-          ${cp.textbooks ? `<div style="margin-top:3px;"><strong>Text books:</strong><br/>${cp.textbooks.trim().replace(/\n/g, '<br/>')}</div>` : ''}
-          ${cp.references ? `<div style="margin-top:3px;"><strong>References:</strong><br/>${cp.references.trim().replace(/\n/g, '<br/>')}</div>` : ''}
-          ${cp.moocLinks ? `<div style="margin-top:3px;"><strong>NPTEL/Swayam /ASAP/Coursera - Courses related to the subject:</strong><br/>${cp.moocLinks.trim().replace(/\n/g, '<br/>')}</div>` : ''}
+          <div><strong>Text books:</strong><br/>${formatMultilineHtml(cp.textbooks)}</div>
+          <div><strong>References:</strong><br/>${formatMultilineHtml(cp.references)}</div>
+          <div><strong>NPTEL/Swayam/ASAP/Coursera Courses:</strong><br/>${formatMultilineHtml(cp.moocLinks)}</div>
         </div>
 
-        <div style="font-size:11px;font-weight:800;margin:6px 0 3px;">Content beyond the Syllabus</div>
-        <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:14px;background:#fff;">
-          <thead>
-            <tr>
-              <th style="border:1px solid #000;padding:3px;width:44px;">Sl. No.</th>
-              <th style="border:1px solid #000;padding:3px;">Topic</th>
-              <th style="border:1px solid #000;padding:3px;">Remedial action/ solution</th>
-              <th style="border:1px solid #000;padding:3px;width:90px;">Date</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${cp.beyondSyllabus.map((b, i) => `
-              <tr>
-                <td style="border:1px solid #000;padding:3px;text-align:center;">${i + 1}</td>
-                <td style="border:1px solid #000;padding:3px;">${b.topic || '&nbsp;'}</td>
-                <td style="border:1px solid #000;padding:3px;">${b.action || '&nbsp;'}</td>
-                <td style="border:1px solid #000;padding:3px;text-align:center;">${b.date || '&nbsp;'}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-
-        <div style="display:flex;justify-content:space-between;margin-top:20px;font-size:10.5px;font-weight:700;line-height:1.6;">
-          <div>Prepared by:<br/>Signature of Faculty</div>
-          <div style="text-align:right;">Approved by:<br/>Signature of HoD:</div>
+        <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:10.5px;font-weight:700;">
+          <div>Prepared by:<br/><br/>Signature of Faculty (${state.course.faculty || ''})</div>
+          <div style="text-align:right;">Approved by:<br/><br/>Signature of HoD</div>
         </div>
       `;
     }
 
     function previewCoursePlanSheet() {
-      openSectionPrintPreview('Course Information Sheet & Hour-Wise Lesson Plan', buildCoursePlanSheetHtml(), downloadCoursePlanPdf);
+      openSectionPrintPreview('Course Information Sheet & Lesson Plan', buildCoursePlanSheetHtml(), downloadCoursePlanPdf);
     }
 
-    async function downloadCoursePlanPdf() {
-      const cp = ensureCoursePlanState();
-      const cos = state.cos.length ? state.cos : [{ code: 'CO1', description: '', level: 'K2' }];
-      const { poAvgs, psoAvgs } = computeMappingAverages();
-      const poKeys = Array.from({ length: 12 }, (_, i) => `PO${i + 1}`);
-      const courseFull = [state.course.code, state.course.name].filter(Boolean).join(' – ') || '-';
+    function openClearAllModal() {
+      const modal = document.getElementById('clear-all-modal');
+      if (modal) modal.classList.remove('hidden');
+    }
 
-      await ensurePdfLibs();
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF('p', 'mm', 'a4');
-      const pageW = doc.internal.pageSize.getWidth();
-      let y = 8;
-
-      if (state.logoDataUrl) {
-        try {
-          const props = doc.getImageProperties(state.logoDataUrl);
-          const targetW = pageW - 28;
-          const h = Math.min((props.height / props.width) * targetW, 26);
-          doc.addImage(state.logoDataUrl, getPdfImgFormat(state.logoDataUrl), 14, y, targetW, h, undefined, 'FAST');
-          y += h + 3;
-        } catch (e) {}
+    function confirmClearAllCourseData() {
+      const preservedCourse = { ...(state.course || {}) };
+      const preservedLogo = state.logoDataUrl || '';
+      const preservedCloud = { ...cfCloudConfig };
+      const fresh = createDefaultCourseState({ course: preservedCourse });
+      fresh.logoDataUrl = preservedLogo;
+      courseStore.courses[courseStore.activeCourseId] = fresh;
+      state = fresh;
+      window.__uploadedSyllabusText = '';
+      copiedAttendanceClipboard = null;
+      const pasteBtn = document.getElementById('btn-paste-attendance');
+      if (pasteBtn) {
+        pasteBtn.disabled = true;
+        pasteBtn.textContent = 'Paste Attendance';
       }
-
-      doc.setFont('times', 'bold');
-      if ((cp.formNo || '').trim()) {
-        doc.setFontSize(9.5);
-        doc.text(cp.formNo.trim(), pageW - 14, y, { align: 'right' });
-        y += 5;
-      }
-      doc.setFontSize(13.5);
-      doc.text('Course Information Sheet & Hour Wise Lesson Plan', pageW / 2, y, { align: 'center' });
-      y += 5.5;
-      if (cp.department) {
-        doc.setFontSize(11);
-        doc.text(cp.department, pageW / 2, y, { align: 'center' });
-        y += 4;
-      }
-
-      doc.autoTable({
-        startY: y,
-        body: [
-          [
-            { content: `Name of the Faculty: ${state.course.faculty || '-'}`, colSpan: 2 },
-            { content: `Designation: ${state.course.designation || '-'}`, colSpan: 3 },
-            { content: `Department: ${cp.department || '-'}`, colSpan: 2 }
-          ],
-          [
-            { content: `Student Batch: ${cp.studentBatch || state.course.batch || '-'}`, colSpan: 2 },
-            { content: `Academic Year: ${state.course.ay || '-'}`, colSpan: 3 },
-            { content: `Semester: ${state.course.sem || '-'}`, colSpan: 2 }
-          ],
-          [
-            { content: `Course Code & Name: ${courseFull}`, rowSpan: 2, styles: { valign: 'middle' } },
-            { content: 'Category', styles: { halign: 'center', fontStyle: 'bold' } },
-            { content: 'L', styles: { halign: 'center', fontStyle: 'bold' } },
-            { content: 'T', styles: { halign: 'center', fontStyle: 'bold' } },
-            { content: 'P', styles: { halign: 'center', fontStyle: 'bold' } },
-            { content: 'Credits', styles: { halign: 'center', fontStyle: 'bold' } },
-            { content: 'YEAR OF INTRODUCTION', styles: { halign: 'center', fontStyle: 'bold' } }
-          ],
-          [
-            { content: cp.category || '-', styles: { halign: 'center' } },
-            { content: cp.l || '-', styles: { halign: 'center' } },
-            { content: cp.t || '-', styles: { halign: 'center' } },
-            { content: cp.p || '-', styles: { halign: 'center' } },
-            { content: cp.credits || '-', styles: { halign: 'center' } },
-            { content: cp.introYear || '-', styles: { halign: 'center' } }
-          ],
-          [{ content: `Prerequisite: ${cp.prerequisite || 'None'}`, colSpan: 7 }]
-        ],
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 9, textColor: [0, 0, 0], cellPadding: 1.8, valign: 'middle' }
-      });
-
-      y = doc.lastAutoTable.finalY + 5;
-      doc.setFont('times', 'bold');
-      doc.setFontSize(10.5);
-      doc.text('Course Outcomes and Target', 14, y);
-      doc.autoTable({
-        startY: y + 2,
-        head: [['COs', 'Description', 'Cognitive Knowledge Level', 'Target Percentage']],
-        body: cos.map(c => [c.code, c.description || '-', c.level || 'K2', cp.coTargets[c.code] || '50%']),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 9, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.8 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 0: { cellWidth: 16 }, 1: { halign: 'justify' }, 2: { cellWidth: 36 }, 3: { cellWidth: 26 } }
-      });
-      y = doc.lastAutoTable.finalY + 4;
-      doc.setFont('times', 'normal');
-      doc.setFontSize(8.5);
-      doc.text('* Cognitive Knowledge Level: Remember, Understand, Apply, Analyse, Evaluate, and Create', 14, y);
-
-      y += 5;
-      doc.setFont('times', 'bold');
-      doc.setFontSize(10.5);
-      doc.text('Proposed mapping of course outcomes with program outcomes', 14, y);
-      doc.autoTable({
-        startY: y + 2,
-        head: [
-          [{ content: 'COs', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } }, { content: 'Program Outcome', colSpan: 12, styles: { halign: 'center' } }],
-          poKeys
-        ],
-        body: [
-          ...cos.map(c => [c.code, ...poKeys.map(k => (cp.poMap[c.code] || {})[k] || '')]),
-          ['AVG', ...poKeys.map(k => poAvgs[k] || '')],
-          [
-            { content: '1: Low', colSpan: 4, styles: { halign: 'center' } },
-            { content: '2: Moderate', colSpan: 4, styles: { halign: 'center' } },
-            { content: '3: High', colSpan: 5, styles: { halign: 'center' } }
-          ]
-        ],
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.5 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' }
-      });
-
-      doc.autoTable({
-        startY: doc.lastAutoTable.finalY + 3,
-        head: [
-          [{ content: 'Abstract POs defined by National Board of Accreditation', colSpan: 4, styles: { halign: 'center' } }],
-          ['PO#', 'Broad PO', 'PO#', 'Broad PO']
-        ],
-        body: NBA_PO_DEFINITIONS,
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], valign: 'middle', cellPadding: 1.5 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 0: { halign: 'center', cellWidth: 16, fontStyle: 'bold' }, 2: { halign: 'center', cellWidth: 16, fontStyle: 'bold' } }
-      });
-
-      y = doc.lastAutoTable.finalY + 5;
-      if (y > 240) { doc.addPage(); y = 16; }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(10.5);
-      doc.text('Proposed mapping of course outcomes with Program Specific Outcomes', 14, y);
-      doc.autoTable({
-        startY: y + 2,
-        head: [
-          [{ content: 'CO’s', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } }, { content: 'Program Specific Outcomes', colSpan: 2, styles: { halign: 'center' } }],
-          ['PSO-1', 'PSO-2']
-        ],
-        body: [
-          ...cos.map(c => [c.code, (cp.psoMap[c.code] || {})['PSO-1'] || '', (cp.psoMap[c.code] || {})['PSO-2'] || '']),
-          ['AVG', psoAvgs['PSO-1'] || '', psoAvgs['PSO-2'] || '']
-        ],
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.5 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' }
-      });
-
-      doc.autoTable({
-        startY: doc.lastAutoTable.finalY + 2,
-        head: [[{ content: 'PSOs defined by department', colSpan: 2, styles: { halign: 'center' } }]],
-        body: [
-          ['PSO-1', cp.pso1Def || '-'],
-          ['PSO-2', cp.pso2Def || '-']
-        ],
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], valign: 'middle', cellPadding: 1.6 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 0: { halign: 'center', cellWidth: 20, fontStyle: 'bold' } }
-      });
-
-      y = doc.lastAutoTable.finalY + 6;
-      if (y > 235) { doc.addPage(); y = 16; }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(11);
-      doc.text('Hour-wise Lesson Plan and Actual Delivery', 14, y);
-
-      const planRows = buildCoursePlanLessonRowsForOutput(cp.rows);
-      const lessonBody = planRows.map(r => {
-        if (r.type === 'item') {
-          return [r.sl, r.mod, r.plannedPortions, r.plannedDateCell, r.methodology, r.actualDateCell, r.actualPortions];
-        }
-        return [
-          { content: r.label, colSpan: 3, styles: { halign: 'right', fontStyle: 'bold' } },
-          { content: r.plannedHrs, styles: { halign: 'center', fontStyle: 'bold' } },
-          '',
-          { content: r.actualHrs, styles: { halign: 'center', fontStyle: 'bold' } },
-          ''
-        ];
-      });
-
-      doc.autoTable({
-        startY: y + 2,
-        head: [
-          [
-            { content: 'Sl. No.', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Module No.', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Planned', colSpan: 2, styles: { halign: 'center' } },
-            { content: 'Teaching Methodology & Pedagogy Used', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
-            { content: 'Actual', colSpan: 2, styles: { halign: 'center' } }
-          ],
-          [
-            'Portions to be Covered',
-            'Date(s) of Coverage & No. of Hours',
-            'Date(s) of Coverage & No. of Hours',
-            'Portions Covered'
-          ]
-        ],
-        body: lessonBody,
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.6 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: {
-          0: { cellWidth: 11 },
-          1: { cellWidth: 16 },
-          2: { halign: 'justify', cellWidth: 44 },
-          3: { cellWidth: 26 },
-          4: { cellWidth: 19 },
-          5: { cellWidth: 26 },
-          6: { halign: 'justify' }
-        }
-      });
-
-      y = doc.lastAutoTable.finalY + 5;
-      if (y > 240) { doc.addPage(); y = 16; }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(9.5);
-      doc.text('If there are any variations in the planned classes, please provide the relevant details.', 14, y);
-      doc.autoTable({
-        startY: y + 2,
-        head: [['Sl No.', 'Topics Planned and Date', 'Actual Topics covered and Date', 'Comments']],
-        body: cp.variations.map((v, i) => [i + 1, v.planned || '', v.actual || '', v.comments || '']),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.8 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 0: { cellWidth: 14 } }
-      });
-
-      y = doc.lastAutoTable.finalY + 5;
-      if (y > 245) { doc.addPage(); y = 16; }
-      doc.setFont('times', 'normal');
-      doc.setFontSize(8.5);
-      const printBlockWithHeader = (heading, multilineText) => {
-        if (!multilineText || !multilineText.trim()) return;
-        if (y + 8 > 275) { doc.addPage(); y = 16; }
-        doc.setFont('times', 'bold');
-        doc.text(heading, 14, y);
-        y += 4;
-        doc.setFont('times', 'normal');
-        multilineText.trim().split('\n').map(l => l.trim()).filter(Boolean).forEach(itemLine => {
-          const wrapped = doc.splitTextToSize(itemLine, pageW - 28);
-          if (y + wrapped.length * 4 > 275) { doc.addPage(); y = 16; }
-          doc.text(wrapped, 14, y);
-          y += wrapped.length * 4 + 0.8;
-        });
-      };
-
-      [
-        'Teaching Methodology: L-Lecture, A-Assignment, S-Seminar, T-Tutorial',
-        'Pedagogy tools used: P1 – Chalk and Board; P2 – Power-point Presentation; P3 – Flipped Classroom; P4 – AI tools-based teaching.'
-      ].forEach(line => {
-        const wrapped = doc.splitTextToSize(line, pageW - 28);
-        if (y + wrapped.length * 4 > 275) { doc.addPage(); y = 16; }
-        doc.text(wrapped, 14, y);
-        y += wrapped.length * 4 + 1;
-      });
-      printBlockWithHeader('Text books:', cp.textbooks);
-      printBlockWithHeader('References:', cp.references);
-      printBlockWithHeader('NPTEL/Swayam /ASAP/Coursera - Courses related to the subject:', cp.moocLinks);
-
-      y += 2;
-      if (y > 245) { doc.addPage(); y = 16; }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(9.5);
-      doc.text('Content beyond the Syllabus', 14, y);
-      doc.autoTable({
-        startY: y + 2,
-        head: [['Sl. No.', 'Topic', 'Remedial action/ solution', 'Date']],
-        body: cp.beyondSyllabus.map((b, i) => [i + 1, b.topic || '', b.action || '', b.date || '']),
-        theme: 'plain',
-        styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, textColor: [0, 0, 0], halign: 'center', valign: 'middle', cellPadding: 1.8 },
-        headStyles: { halign: 'center', valign: 'middle', fontStyle: 'bold' },
-        columnStyles: { 0: { cellWidth: 14 }, 3: { cellWidth: 26 } }
-      });
-
-      let sigY = doc.lastAutoTable.finalY + 14;
-      if (sigY > 272) { doc.addPage(); sigY = 22; }
-      doc.setFont('times', 'bold');
-      doc.setFontSize(9.5);
-      doc.text('Prepared by:', 14, sigY);
-      doc.text('Approved by:', pageW - 14, sigY, { align: 'right' });
-      doc.text('Signature of Faculty', 14, sigY + 6);
-      doc.text('Signature of HoD:', pageW - 14, sigY + 6, { align: 'right' });
-
-      doc.save(`${state.course.code || 'KTU'}_CIS_and_Lesson_Plan.pdf`);
+      cfCloudConfig = preservedCloud;
+      syncActiveCourseViews();
+      persistState();
+      const modal = document.getElementById('clear-all-modal');
+      if (modal) modal.classList.add('hidden');
+      showToast('Active course data cleared.');
     }
 
     function exportMasterCourseBackup() {
       try {
-        const payload = {
-          version: 3,
-          exportedAt: new Date().toISOString(),
-          store: courseStore,
-          data: state
-        };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const blob = new Blob([JSON.stringify(courseStore, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `KTU_Master_All_Courses_Backup.json`;
+        a.download = 'KTU_Course_File_Master_Backup.json';
         document.body.appendChild(a);
         a.click();
         setTimeout(() => {
           a.remove();
           URL.revokeObjectURL(url);
         }, 1200);
-        showToast('Master Backup (all courses) exported.');
+        showToast('Master backup JSON downloaded.');
       } catch (e) {
-        showToast('Could not export Master Backup.');
+        showToast('Could not export backup.');
       }
     }
 
     function importFullCourseJson(event) {
-      const file = event.target.files[0];
+      const file = event?.target?.files?.[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
         try {
           const parsed = JSON.parse(reader.result);
-          const payload = parsed && parsed.store ? parsed.store : (parsed && parsed.data ? parsed.data : parsed);
-          courseStore = normalizeMultiCourseStore(payload);
+          courseStore = normalizeMultiCourseStore(parsed);
           syncActiveCourseViews();
           persistState();
-          showToast(`Restored ${Object.keys(courseStore.courses).length} course(s) from Master Backup.`);
+          showToast(`Restored ${Object.keys(courseStore.courses).length} course(s).`);
         } catch (e) {
-          showToast('Invalid Master Backup JSON file.');
+          showToast('Invalid backup JSON file.');
         }
       };
       reader.readAsText(file);
       event.target.value = '';
     }
 
-    function openClearAllModal() {
-      let modal = document.getElementById('clear-all-modal');
-      if (!modal) {
-        modal = document.createElement('div');
-        modal.id = 'clear-all-modal';
-        modal.className = 'fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4';
-        modal.innerHTML = `
-          <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-4 space-y-3">
-            <h3 class="text-sm font-extrabold text-rose-700">Clear All Data for a New Subject?</h3>
-            <p class="text-xs text-slate-600">This wipes all saved data for this course so you can reuse the app for another subject. Export a Master Backup first to keep it.</p>
-            <div class="flex justify-end gap-2">
-              <button type="button" id="cancel-clear-btn" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
-              <button type="button" id="confirm-clear-btn" class="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-extrabold">Yes, Clear All</button>
-            </div>
-          </div>
-        `;
-        document.body.appendChild(modal);
-        modal.querySelector('#cancel-clear-btn').onclick = () => modal.classList.add('hidden');
-        modal.querySelector('#confirm-clear-btn').onclick = () => {
-          localStorage.removeItem(COURSE_STORAGE_KEY);
-          window.location.reload();
-        };
-      }
-      modal.classList.remove('hidden');
-    }
+    async function downloadCoursePlanPdf() {
+  const cp = ensureCoursePlanState();
+  await ensurePdfLibs();
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF('p', 'mm', 'a4');
+  const pageW = doc.internal.pageSize.getWidth();
+  let y = 8;
 
-    function attachPerModuleSaveBars() {
-      document.querySelectorAll('section.tab-panel').forEach(sec => {
-        const tabKey = sec.id.replace(/^tab-/, '');
-        const bar = document.createElement('div');
-        bar.className = 'module-save-bar mt-4 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2';
-        const info = document.createElement('span');
-        info.className = 'autosave-status-label text-xs font-semibold text-slate-500';
-        const initStamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        info.textContent = `Auto-saved at ${initStamp}`;
-        const actions = document.createElement('div');
-        actions.className = 'flex items-center gap-2';
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.textContent = 'Clear All';
-        clearBtn.className = 'px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold';
-        clearBtn.onclick = () => {
-          if (clearBtn.dataset.armed !== '1') {
-            clearBtn.dataset.armed = '1';
-            clearBtn.textContent = 'Confirm Clear';
-            setTimeout(() => {
-              clearBtn.dataset.armed = '0';
-              clearBtn.textContent = 'Clear All';
-            }, 3500);
-            return;
-          }
-          clearBtn.dataset.armed = '0';
-          clearBtn.textContent = 'Clear All';
-          clearModuleData(tabKey);
-        };
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = 'Save Module';
-        btn.className = 'px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold';
-        btn.onclick = () => {
-          saveCurrentAttendanceSession();
-          persistState();
-          const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          info.textContent = `Saved at ${stamp}`;
-          showToast(`Module saved (${stamp})`);
-        };
-        actions.appendChild(clearBtn);
-        actions.appendChild(btn);
-        bar.appendChild(info);
-        bar.appendChild(actions);
-        sec.appendChild(bar);
+  if (state.logoDataUrl) {
+    try {
+      const props = doc.getImageProperties(state.logoDataUrl);
+      const targetW = pageW - 28;
+      const h = Math.min((props.height / props.width) * targetW, 28);
+      doc.addImage(state.logoDataUrl, getPdfImgFormat(state.logoDataUrl), 14, y, targetW, h, undefined, 'FAST');
+      y += h + 3;
+    } catch (e) {}
+  }
+
+  doc.setFont('times', 'bold');
+  if ((cp.formNo || '').trim()) {
+    doc.setFontSize(9.5);
+    doc.text(cp.formNo.trim(), pageW - 14, y + 2, { align: 'right' });
+    y += 5;
+  }
+  doc.setFontSize(13);
+  doc.text('Course Information Sheet & Hour Wise Lesson Plan', pageW / 2, y + 3, { align: 'center' });
+  y += 8;
+
+  doc.autoTable({
+    startY: y,
+    margin: { left: 14, right: 14 },
+    tableWidth: pageW - 28,
+    body: [
+      [`Name of the Faculty: ${state.course.faculty || '-'}`, { content: `Designation: ${state.course.designation || '-'}`, colSpan: 4 }, { content: `Department: ${cp.department || '-'}`, colSpan: 2 }],
+      [`Student Batch: ${cp.studentBatch || state.course.batch || '-'}`, { content: `Academic Year: ${state.course.ay || '-'}`, colSpan: 4 }, { content: `Semester: ${state.course.sem || '-'}`, colSpan: 2 }],
+      [{ content: `Course Code & Name: ${[state.course.code, state.course.name].filter(Boolean).join(' – ')}`, rowSpan: 2 }, 'Category', 'L', 'T', 'P', 'Credits', 'Year'],
+      [cp.category || '-', cp.l || '-', cp.t || '-', cp.p || '-', cp.credits || '-', cp.introYear || '-'],
+      [{ content: `Prerequisite: ${cp.prerequisite || 'None'}`, colSpan: 7 }]
+    ],
+    theme: 'plain',
+    styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8.5, valign: 'middle', overflow: 'linebreak' }
+  });
+
+  const splitLongUnbrokenToken = (str, chunkLen = 34) => {
+    return String(str || '').replace(new RegExp(`([^\\s]{${chunkLen}})`, 'g'), '$1 ');
+  };
+
+  const bodyRows = [];
+  let grandP = 0, grandA = 0, modP = 0, modA = 0;
+  cp.rows.forEach((r, idx) => {
+    const curMod = (r.module || 'Module 1').trim();
+    const nextMod = cp.rows[idx + 1] ? (cp.rows[idx + 1].module || 'Module 1').trim() : null;
+    const pv = parseFloat(r.plannedHours) || 0;
+    const av = parseFloat(r.actualHours) || 0;
+    modP += pv; modA += av; grandP += pv; grandA += av;
+    bodyRows.push({
+      isSummaryRow: false,
+      cells: [
+        idx + 1,
+        curMod,
+        splitLongUnbrokenToken(r.plannedPortions || '', 34),
+        formatDateAndHourCompact(r.plannedDates, pv),
+        r.pedagogy || '',
+        formatDateAndHourCompact(r.actualDates, av),
+        splitLongUnbrokenToken(r.actualPortions || '', 34)
+      ]
+    });
+    if (nextMod !== curMod) {
+      bodyRows.push({
+        isSummaryRow: true,
+        cells: [
+          { content: `Total No. of Hours (${curMod}):`, colSpan: 3, styles: { halign: 'right', fontStyle: 'bold' } },
+          { content: `${modP} hr`, styles: { fontStyle: 'bold' } },
+          '',
+          { content: `${modA} hr`, styles: { fontStyle: 'bold' } },
+          ''
+        ]
       });
+      modP = 0; modA = 0;
     }
+  });
+  bodyRows.push({
+    isSummaryRow: true,
+    cells: [
+      { content: 'Sub Total No. of Hours:', colSpan: 3, styles: { halign: 'right', fontStyle: 'bold' } },
+      { content: `${grandP} hr`, styles: { fontStyle: 'bold' } },
+      '',
+      { content: `${grandA} hr`, styles: { fontStyle: 'bold' } },
+      ''
+    ]
+  });
+
+  doc.autoTable({
+    startY: doc.lastAutoTable.finalY + 5,
+    margin: { top: 14, bottom: 18, left: 14, right: 14 },
+    tableWidth: pageW - 28,
+    rowPageBreak: 'avoid',
+    head: [
+      [{ content: 'Sl.', rowSpan: 2 }, { content: 'Module', rowSpan: 2 }, { content: 'Planned', colSpan: 2 }, { content: 'Method &\nPedagogy', rowSpan: 2 }, { content: 'Actual', colSpan: 2 }],
+      ['Portions to be Covered', 'Date(s) & Hr', 'Date(s) & Hr', 'Portions Covered']
+    ],
+    body: bodyRows.map(item => item.cells),
+    theme: 'plain',
+    styles: { font: 'times', lineColor: [0, 0, 0], lineWidth: 0.2, fontSize: 8, halign: 'center', valign: 'middle', overflow: 'linebreak', cellPadding: 1.6 },
+    columnStyles: {
+      0: { cellWidth: 8 },
+      1: { cellWidth: 16 },
+      2: { cellWidth: 52, halign: 'justify' },
+      3: { cellWidth: 22 },
+      4: { cellWidth: 15 },
+      5: { cellWidth: 22 },
+      6: { cellWidth: 52, halign: 'justify' }
+    }
+  });
+
+  addCommonPdfFooter(doc, doc.lastAutoTable.finalY);
+  doc.save(`${state.course.code || 'KTU'}_Course_Plan.pdf`);
+}
 
     window.addEventListener('DOMContentLoaded', () => {
       loadPersistedState();
       loadCourseCloudConfig();
-      renderCourseSwitcher();
       initSetupTab();
       renderStudentTable();
       initAttendanceTab();
-      attachPerModuleSaveBars();
-      document.addEventListener('keydown', (e) => {
-        if (e.key !== 'Tab') return;
-        const active = document.activeElement;
-        if (!active) return;
-        const table = active.closest('table');
-        if (table) {
-          const tableInputs = Array.from(table.querySelectorAll('tbody input:not([type="hidden"]):not(:disabled), tbody select:not(:disabled)'))
-            .filter(el => el.offsetParent !== null);
-          const pos = tableInputs.indexOf(active);
-          if (pos !== -1) {
-            e.preventDefault();
-            const nextPos = e.shiftKey
-              ? (pos - 1 + tableInputs.length) % tableInputs.length
-              : (pos + 1) % tableInputs.length;
-            const target = tableInputs[nextPos];
-            target.focus();
-            if (typeof target.select === 'function') target.select();
-          }
-        }
-      });
       if (state.activeTab && document.getElementById(`tab-${state.activeTab}`)) {
         switchTab(state.activeTab);
       }
