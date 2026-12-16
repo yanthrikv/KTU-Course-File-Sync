@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0f172a" />
   <title>KTU B.Tech Course File &amp; Faculty Academic Diary</title>
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" />
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body {
@@ -699,6 +702,57 @@
     let cfCloudConfig = { url: '', key: '' };
     let cfCloudPushTimer = null;
 
+    // Register dynamic PWA Manifest + Stale-While-Revalidate Service Worker for instant offline/mobile startup
+    (function setupInstantPwaCache() {
+      try {
+        const manifest = {
+          name: 'KTU B.Tech Course File & Faculty Academic Diary',
+          short_name: 'KTU Course File',
+          start_url: '.',
+          display: 'standalone',
+          background_color: '#0f172a',
+          theme_color: '#0f172a',
+          icons: [{
+            src: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="40" fill="#4f46e5"/><text x="96" y="118" font-family="Arial" font-size="68" font-weight="bold" fill="white" text-anchor="middle">KTU</text></svg>'),
+            sizes: '192x192',
+            type: 'image/svg+xml'
+          }]
+        };
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
+        document.head.appendChild(link);
+      } catch (e) {}
+
+      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+        const swCode = `
+          const CACHE = 'ktu-course-file-v1';
+          self.addEventListener('install', e => { self.skipWaiting(); });
+          self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
+          self.addEventListener('fetch', e => {
+            if (e.request.method !== 'GET') return;
+            const u = e.request.url;
+            if (u.includes('script.google.com') || u.includes('script.googleusercontent.com')) return;
+            e.respondWith(
+              caches.open(CACHE).then(cache =>
+                cache.match(e.request).then(cached => {
+                  const netFetch = fetch(e.request).then(res => {
+                    if (res && res.status === 200) cache.put(e.request, res.clone());
+                    return res;
+                  }).catch(() => cached);
+                  return cached || netFetch;
+                })
+              )
+            );
+          });
+        `;
+        try {
+          const swUrl = URL.createObjectURL(new Blob([swCode], { type: 'application/javascript' }));
+          navigator.serviceWorker.register(swUrl).catch(() => {});
+        } catch (e) {}
+      }
+    })();
+
     function loadScriptOnce(src) {
       if (__loadedExt[src]) return __loadedExt[src];
       __loadedExt[src] = new Promise((resolve, reject) => {
@@ -1280,10 +1334,31 @@
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        state.logoDataUrl = reader.result;
-        renderLogoPreview();
-        persistState();
-        showToast('College logo saved.');
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxW = 900;
+            const scale = img.width > maxW ? (maxW / img.width) : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            state.logoDataUrl = canvas.toDataURL('image/png');
+          } catch (e) {
+            state.logoDataUrl = reader.result;
+          }
+          renderLogoPreview();
+          persistState();
+          showToast('College logo optimized & saved.');
+        };
+        img.onerror = () => {
+          state.logoDataUrl = reader.result;
+          renderLogoPreview();
+          persistState();
+          showToast('College logo saved.');
+        };
+        img.src = reader.result;
       };
       reader.readAsDataURL(file);
     }
